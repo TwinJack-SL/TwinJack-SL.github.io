@@ -112,8 +112,8 @@ const ERR = {
   'browser-incompatible': 'This browser can’t connect devices. Use Safari on iPhone or Chrome on Android.',
   'peer-unavailable': 'No room with that code. Check the code, and that the other device still has the room open.',
   'network': 'Can’t reach the internet. A connection is needed to find the room.',
-  'ice-failed': 'Found the room, but the phones couldn’t reach each other. Try both on the same Wi-Fi (not a guest network), or join one phone to the other’s hotspot.',
-  'timeout': 'Found the room, but the connection didn’t finish. Check both phones have internet, keep the host’s screen on, and try again.',
+  'ice-failed': 'Found the room, but the phones couldn’t reach each other. Press the button below: the browser will ask to use the microphone, which lets it share this phone’s Wi-Fi address (nothing is recorded).',
+  'timeout': 'Found the room, but the connection didn’t finish. Keep the other phone’s screen on, then press the button below. The browser will ask to use the microphone, which lets it share this phone’s Wi-Fi address (nothing is recorded).',
 };
 export const explain = e => ERR[e?.type] || (['server-error', 'socket-error', 'socket-closed'].includes(e?.type)
   ? 'The service that introduces devices isn’t answering. Try again in a minute.' : 'Couldn’t connect the devices. Put them on the same Wi-Fi and try again.');

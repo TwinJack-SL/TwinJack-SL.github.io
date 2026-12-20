@@ -349,14 +349,33 @@ async function startRoom(code) {
   ls.set('room', JSON.stringify({ code, at: Date.now() })); enter();
 }
 async function joinRoom(code) {
-  busy(true); $('homeMsg').textContent = 'Looking for the room…'; await audio.unlock();
+  busy(true); $('lanRetry').hidden = true; $('homeMsg').textContent = 'Looking for the room…'; await audio.unlock();
   host = false; S = blank(); items = []; devices = []; mine.clear();
-  try { await connect(code); } catch (e) { room?.end(); room = null; $('homeMsg').textContent = explain(e); return busy(false); }
+  try { await connect(code); } catch (e) {
+    room?.end(); room = null; lanOff(); busy(false);
+    $('homeMsg').textContent = ['ice-failed', 'timeout'].includes(e?.type) && ls.get('lan') === '1'
+      ? 'Found the room, but the phones couldn’t reach each other, even by Wi-Fi address. Turn on the hotspot on one phone, connect the other phone to it, and try again.' : explain(e);
+    // iPhone + Android on one Wi-Fi often can't see each other: offer the Wi-Fi address route.
+    if (['ice-failed', 'timeout'].includes(e?.type) && ls.get('lan') !== '1') { $('lanRetry').hidden = false; $('lanRetry').dataset.code = code; }
+    return;
+  }
   enter();
 }
+// Phone browsers hide their Wi-Fi address from web pages unless the page may use the
+// microphone. With it, an iPhone and an Android phone on the same Wi-Fi can find each
+// other directly. Nothing is recorded, and the microphone is let go once connected.
+let lanStream = null;
+async function lanOn() {
+  if (lanStream || !navigator.mediaDevices?.getUserMedia) return !!lanStream;
+  try { lanStream = await navigator.mediaDevices.getUserMedia({ audio: true }); return true; } catch { return false; }
+}
+function lanOff() { lanStream?.getTracks().forEach(t => t.stop()); lanStream = null; }
 async function connect(code) {
   clock.reset(); listener.gen = 0; listener.reset();
-  room = new Room(handlers); upstream = await room.join(code); route = '';
+  if (ls.get('lan') === '1') await lanOn();
+  room = new Room(handlers);
+  try { upstream = await room.join(code); } finally { setTimeout(lanOff, 4000); }
+  route = '';
   upstream.send({ t: 'hello', id: myId, name: myName() }); pingBurst(); setTimeout(sendStatus, 300);
   const up = upstream; setTimeout(async () => { if (up === upstream) route = await up.route(); }, 3000);
 }
@@ -395,6 +414,7 @@ async function addSongs(list) {
     $('addMsg').textContent = `Reading ${++n} of ${list.length}…`;
     if (f.size > MAX_SONG_MB * 1048576) { toast(`“${f.name}” is too big for the playlist. ${host ? 'Open it under Movie or video instead.' : ''}`); continue; }
     const dur = await durationOf(f);
+    if (/\.(ogg|oga|opus|webm|weba)$/i.test(f.name) || /ogg|opus|webm/.test(f.type)) toast(`“${f.name}” may not play on iPhones. MP3 or M4A plays on every phone.`);
     if (dur < 0) { toast(`This device can’t play “${f.name}”.`); continue; }
     if (dur > MAX_SONG_MINUTES * 60) { toast(`“${f.name}” is longer than ${MAX_SONG_MINUTES} minutes. ${host ? 'Open it under Movie or video instead.' : ''}`); continue; }
     const id = await hashOf(f); if (item(id)) continue;
@@ -507,6 +527,11 @@ const openInvite = () => $('inviteDlg').showModal();
 $('start').onclick = () => startRoom(newCode());
 $('joinForm').onsubmit = e => { e.preventDefault(); const c = cleanCode($('code').value); if (c.length !== CODE_LEN) return $('homeMsg').textContent = `The code has ${CODE_LEN} letters and numbers.`; joinRoom(c); };
 $('leave').onclick = () => leave();
+$('lanRetry').onclick = async () => {
+  const code = $('lanRetry').dataset.code; $('lanRetry').hidden = true;
+  if (!(await lanOn())) return $('homeMsg').textContent = 'Microphone permission was not given, so the Wi-Fi address can’t be used. You can allow it in the browser’s site settings and try again.';
+  ls.set('lan', '1'); await audio.unlock(); joinRoom(code);
+};
 $('inviteTop').onclick = openInvite;
 $('settingsBtn').onclick = () => $('setDlg').showModal();
 $('wake').onclick = async () => { await audio.unlock(); drawTime(); setTimeout(apply, 300); };
