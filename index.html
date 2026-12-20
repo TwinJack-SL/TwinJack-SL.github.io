@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.youtube.com https://s.ytimg.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com; connect-src 'self' https: wss: http://localhost:* ws://localhost:*; img-src 'self' data: https://i.ytimg.com; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Twinjack: one song, everyone’s earphones</title>
+<meta name="description" content="Play the same songs, movies and YouTube videos on several phones at the same moment.">
+<meta name="theme-color" content="#2b1437">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Twinjack">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="home">
+  <svg class="mark" viewBox="0 0 320 150" aria-hidden="true"><path class="c0" d="M160 0V52"/><rect x="149" y="44" width="22" height="30" rx="6"/><path class="c1" d="M155 74C155 112 70 88 70 138"/><path class="c2" d="M165 74C165 112 250 88 250 138"/><circle class="f1" cx="70" cy="138" r="11"/><circle class="f2" cx="250" cy="138" r="11"/></svg>
+  <h1>Same song, same moment, your own earphones</h1>
+  <p class="lead">Start a room on one phone and join from the others. Songs, movies and YouTube play together on all of them.</p>
+  <label class="field">Your name <input id="name" maxlength="18" autocomplete="nickname" placeholder="So others know whose phone this is"></label>
+  <button class="big primary" id="start">Start a room</button>
+  <form id="joinForm" class="join"><label class="field">Room code <input id="code" maxlength="8" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="ABC234"></label><button class="big" type="submit">Join room</button></form>
+  <p id="homeMsg" class="msg" role="status"></p>
+  <p class="quiet">Put the phones on the same Wi-Fi, or connect one to the other’s hotspot.</p>
+  <p class="quiet" id="installTip" hidden></p>
+</main>
+
+<main id="room" hidden>
+  <header><button id="inviteTop" class="codebtn"><span>Room</span> <b id="roomCode"></b></button><span class="sp"></span><button id="settingsBtn" class="icon" aria-label="Sound settings"><svg><use href="#i-dial"/></svg></button><button id="leave" class="text">Leave</button></header>
+  <p id="banner" class="banner" hidden></p>
+  <button id="wake" class="big primary" hidden>Tap to hear the sound</button>
+
+  <section id="stage" aria-label="Now playing">
+    <div id="screen" hidden><video id="video" playsinline webkit-playsinline disablepictureinpicture></video><div id="yt"></div><button id="full" class="icon" aria-label="Full screen" hidden><svg><use href="#i-full"/></svg></button></div>
+    <p id="ytHint" class="hint" hidden>Tap play on the video once. After that it follows the room.</p>
+    <div class="now"><h2 id="title">Nothing playing yet</h2><p id="artist"></p></div>
+    <svg id="cord" aria-hidden="true"></svg>
+    <ul id="devices" aria-label="Devices in this room"></ul>
+  </section>
+
+  <section id="controls" aria-label="Controls">
+    <div class="seek"><span id="t0">0:00</span><input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Position"><span id="t1">0:00</span></div>
+    <div class="btns"><button id="shuffle" class="icon" aria-label="Shuffle the playlist"><svg><use href="#i-shuffle"/></svg></button><button id="prev" class="icon" aria-label="Previous"><svg><use href="#i-prev"/></svg></button><button id="play" class="playbtn" aria-label="Play"><svg><use href="#i-play"/></svg></button><button id="next" class="icon" aria-label="Next"><svg><use href="#i-next"/></svg></button><button id="repeat" class="icon" aria-label="Repeat playlist" aria-pressed="true"><svg><use href="#i-repeat"/></svg></button></div>
+  </section>
+
+  <section id="playlist"><div class="head"><h3>Playlist</h3><button id="add" class="primary">Add</button></div><ol id="list"></ol><p id="empty" class="quiet">Add songs from your phone, a movie from your gallery, or a YouTube link. They appear on every device here.</p></section>
+</main>
+
+<dialog id="addDlg" aria-label="Add"><h3>Add to the room</h3>
+  <label class="row pick"><svg><use href="#i-note"/></svg><span><b>Songs</b><small>Audio files on this device</small></span><input id="songFiles" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus"></label>
+  <label class="row pick" id="movieRow"><svg><use href="#i-film"/></svg><span><b>Movie or video</b><small>Picture here, sound in everyone’s earphones</small></span><input id="movieFile" type="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv"></label>
+  <button class="row" id="tabRow"><svg><use href="#i-tab"/></svg><span><b>Sound from a browser tab</b><small>Tick “Also share tab audio” in the next window</small></span></button>
+  <p class="quiet" id="movieTip" hidden>To watch a movie, start the room on the device that has it.</p>
+  <form id="ytForm"><label class="field">YouTube link <input id="ytUrl" inputmode="url" autocomplete="off" placeholder="https://youtu.be/…"></label><button type="submit">Add video</button></form>
+  <p id="addMsg" class="msg" role="status"></p><button class="text close">Close</button></dialog>
+
+<dialog id="inviteDlg" aria-label="Invite"><h3>Invite a device</h3><p>Scan this with the other phone’s camera, or type the code there.</p><div id="qr"></div><p class="codebig" id="codeBig"></p><button id="share" class="big primary">Send link</button><button class="text close">Close</button></dialog>
+
+<dialog id="setDlg" aria-label="Sound settings"><h3>Sound on this device</h3>
+  <label class="field">Volume <input id="vol" type="range" min="0" max="1" step="0.01"></label>
+  <label class="field">Earphone delay <output id="trimOut"></output><input id="trim" type="range" min="-300" max="300" step="5"></label>
+  <p class="quiet">Wireless earphones play a little late. Press “Play test ticks”, hold both people’s earphones together, and slide until the ticks land as one. If this device sounds late, slide right.</p>
+  <button id="ticks">Play test ticks</button>
+  <label class="check" id="openRow"><input type="checkbox" id="open"> Others can control playback and add songs</label>
+  <button id="keep" hidden>Save this playlist on my device</button>
+  <button class="text close">Close</button></dialog>
+<div id="toast" role="status"></div>
+
+<svg hidden><defs>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.9l10.6-6.5a1 1 0 0 0 0-1.8L9.500 4.600A1 1 0 0 0 8 5.500z"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4.500" height="14" rx="1.200"/><rect x="13.500" y="5" width="4.500" height="14" rx="1.200"/></symbol>
+<symbol id="i-next" viewBox="0 0 24 24"><path d="M5 6v12l9-6zM16 6h3v12h-3z"/></symbol>
+<symbol id="i-prev" viewBox="0 0 24 24"><path d="M19 6v12l-9-6zM5 6h3v12H5z"/></symbol>
+<symbol id="i-shuffle" viewBox="0 0 24 24"><path class="ln" d="M3 7h3c5 0 6 10 11 10h3M3 17h3c2 0 3.200-1.600 4.300-3.500M13.500 9.700C14.500 8 15.500 7 17 7h3M18 4l3 3-3 3M18 14l3 3-3 3"/></symbol>
+<symbol id="i-repeat" viewBox="0 0 24 24"><path class="ln" d="M4 12V9a3 3 0 0 1 3-3h12M16 3l3 3-3 3M20 12v3a3 3 0 0 1-3 3H5M8 21l-3-3 3-3"/></symbol>
+<symbol id="i-dial" viewBox="0 0 24 24"><path class="ln" d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle class="ln" cx="16" cy="8" r="2.500"/><circle class="ln" cx="8" cy="16" r="2.500"/></symbol>
+<symbol id="i-full" viewBox="0 0 24 24"><path class="ln" d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></symbol>
+<symbol id="i-note" viewBox="0 0 24 24"><path class="ln" d="M9 18V5l10-2v13"/><circle cx="6.500" cy="18" r="3"/><circle cx="16.500" cy="16" r="3"/></symbol>
+<symbol id="i-film" viewBox="0 0 24 24"><rect class="ln" x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9v6l5-3z"/></symbol>
+<symbol id="i-tab" viewBox="0 0 24 24"><path class="ln" d="M3 18V7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path class="ln" d="M6 6l12 12M18 6L6 18"/></symbol>
+<symbol id="i-up" viewBox="0 0 24 24"><path class="ln" d="M12 19V6M6 11l6-6 6 6"/></symbol>
+</defs></svg>
+<noscript>Twinjack needs JavaScript turned on.</noscript>
+<script src="vendor/peerjs.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body></html>
