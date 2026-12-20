@@ -24,6 +24,10 @@ HTTPS is required, and GitHub Pages provides it. After you change a file, raise 
 - **Keyboard (computers):** Space play/pause, ← → seek 10 s, ↑ ↓ volume, N next, P previous.
 - **Each device** shows whether it is in sync, its round-trip delay to the host, and "via relay" when it isn't connected directly.
 
+## When something doesn't work
+
+Open the app, then press **Something not working? Check this device** (or Sound settings → Check this device, inside a room). It plays two beeps and tests the room server, same-Wi-Fi, internet and relay routes, then shows a report you can copy and send.
+
 ## Limits set by phones and browsers
 
 - Bluetooth can't carry the sound between phones from a web app.

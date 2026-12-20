@@ -8,13 +8,14 @@ import { listener, Movie, Tab, canShareTab, MOVIE_LEAD } from './live.js';
 import { YT, ytId, ytList, playlistIds, ytTitle } from './youtube.js';
 import { MAX_SONG_MB, MAX_SONG_MINUTES, MAX_ITEMS } from './config.js';
 import qrcode from '../vendor/qrcode.js';
+import { runCheck, note } from './check.js';
 
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const icon = n => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), u = document.createElementNS(s.namespaceURI, 'use'); u.setAttribute('href', '#i-' + n); s.append(u); return s; };
 const mmss = s => { s = Math.max(0, Math.floor(s || 0)); const h = s / 3600 | 0, m = (s / 60 | 0) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
 const ls = { get(k) { try { return localStorage.getItem('tj.' + k); } catch { return null; } }, set(k, v) { try { v === null ? localStorage.removeItem('tj.' + k) : localStorage.setItem('tj.' + k, v); } catch {} } };
-let toastT; const toast = m => { const t = $('toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 4200); };
+let toastT; const toast = m => { note(m); const t = $('toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 4200); };
 
 const myId = ls.get('id') || [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join(''); ls.set('id', myId);
 const ua = navigator.userAgent, isIOS = /iPhone|iPad|iPod/.test(ua) || (/Mac/.test(ua) && navigator.maxTouchPoints > 1);
@@ -169,7 +170,7 @@ function hostMessage(l, m) {
   if (!p) return;
   if (m.t === 'status') { p.ready = m.ready; p.bad = m.bad; p.audio = !!m.audio; const r = Math.round(num(m.rtt)); p.status = str(m.s, 40) + (r > 0 && r < 5000 ? ` · ${r} ms` : ''); }
   if (m.t === 'need') { const i = item(m.id); if (i?.kind === 'song' && i.ok) files.get(i.id).then(b => b && l.sendFile(i.id, b)); }
-  if (m.t === 'cmd' && S.open && Object.hasOwn(actions, m.a)) actions[m.a](m.v);
+  if (m.t === 'cmd' && S.open && Object.prototype.hasOwnProperty.call(actions, m.a)) actions[m.a](m.v);
   if (m.t === 'movie' && S.open) {
     endLive(); listener.gen = 0;
     commit({ ...blank(), repeat: S.repeat, open: S.open, kind: 'movie', owner: p.id, title: str(m.title, 200) || 'Movie', dur: Math.max(0, num(m.dur)), playing: false, pos: 0, at: clock.hostNow() });
@@ -545,6 +546,14 @@ $('keep').onclick = async () => {
   await meta.set('list', l); toast(n ? `Saved ${n} to this device` : 'Already saved');
 };
 $('find').oninput = filterList;
+// Check this device
+const roomSummary = () => left ? '' : [`In room ${room?.code} as ${host ? 'host' : 'guest'}, ${devices.length || 1} device(s)` + (host ? '' : `, clock ±${Math.round((Number.isFinite(clock.error) ? clock.error : 9) * 1000)} ms, ${route || 'direct'} link`),
+  `Now: ${S.kind || 'nothing'} ${S.playing ? 'playing' : 'paused'}${S.wait ? ' (starting)' : ''}`, ...devices.map(d => `  ${d.name}${d.id === myId ? ' (this)' : ''}: ${d.s}`)].join('\n• ');
+let checkReport = '';
+const check = () => { $('checkDlg').open || $('checkDlg').showModal(); $('checkOut').textContent = 'Checking…'; $('checkCopy').disabled = true;
+  runCheck(t => $('checkOut').textContent = t, roomSummary).then(r => { checkReport = r; $('checkCopy').disabled = false; }, e => { $('checkOut').textContent += '\n✗ The check stopped: ' + e.message; }); };
+$('checkBtn').onclick = $('checkHome').onclick = $('checkAgain').onclick = check;
+$('checkCopy').onclick = async () => { try { await navigator.clipboard.writeText(checkReport); toast('Report copied. Paste it in a message.'); } catch { const r = document.createRange(); r.selectNodeContents($('checkOut')); getSelection().removeAllRanges(); getSelection().addRange(r); toast('Select and copy the text.'); } };
 // Keyboard, on computers: Space play/pause, arrows seek and volume, N next, P previous.
 document.addEventListener('keydown', e => {
   const tag = e.target.tagName;

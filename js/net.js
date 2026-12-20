@@ -25,7 +25,7 @@ async function turnFromUrl() {
   } catch {}
   return extraIce;
 }
-const options = async () => {
+export const peerOptions = async () => {
   const own = await turnFromUrl();
   const ice = [...(own || []), ...(ICE_SERVERS || DEFAULT_ICE)];
   return { debug: 0, ...(PEER_SERVER || {}), config: { iceServers: ice } };
@@ -123,7 +123,7 @@ export class Room {
 
   async host(code, tries = 0) {
     this.isHost = true; this.code = code;
-    const o = await options();
+    const o = await peerOptions();
     return new Promise((res, rej) => {
       const p = this.peer = new Peer(peerId(code), o);
       let opened = false;
@@ -148,7 +148,7 @@ export class Room {
 
   async join(code) {
     this.isHost = false; this.code = code;
-    const o = await options();
+    const o = await peerOptions();
     return new Promise((res, rej) => {
       const p = this.peer = new Peer(o);
       let done = false;
