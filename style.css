@@ -85,3 +85,7 @@ output{float:right;color:var(--c0)}
 @media(min-width:60rem){dialog{margin:auto;border-radius:1.4rem}main{padding-top:2rem}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .head #clear{margin-left:auto;margin-right:.35rem}
+#subs{position:absolute;right:3.4rem;bottom:.4rem;background:rgba(43,20,55,.7)}
+#find{width:100%;margin:.25rem 0 .5rem;padding:.6rem .9rem;border-radius:.8rem;border:0;background:var(--rind);color:var(--paper);min-height:44px}
+#find::placeholder{color:#a98cba}
+#video::cue{background:rgba(0,0,0,.7);font-family:system-ui,sans-serif}

@@ -36,7 +36,7 @@
   <button id="wake" class="big primary" hidden>Tap to hear the sound</button>
 
   <section id="stage" aria-label="Now playing">
-    <div id="screen" hidden><video id="video" playsinline webkit-playsinline disablepictureinpicture muted preload="auto"></video><div id="yt"></div><button id="full" class="icon" aria-label="Full screen" hidden><svg><use href="#i-full"/></svg></button></div>
+    <div id="screen" hidden><video id="video" playsinline webkit-playsinline disablepictureinpicture muted preload="auto"></video><div id="yt"></div><button id="subs" class="icon" aria-label="Add subtitles" title="Subtitles (.srt or .vtt)" hidden><svg><use href="#i-cc"/></svg></button><input id="subFile" type="file" accept=".srt,.vtt,text/vtt" hidden><button id="full" class="icon" aria-label="Full screen" hidden><svg><use href="#i-full"/></svg></button></div>
     <p id="ytHint" class="hint" hidden>Tap play on the video once. After that it follows the room.</p>
     <div class="now"><h2 id="title">Nothing playing yet</h2><p id="artist"></p></div>
     <svg id="cord" aria-hidden="true"></svg>
@@ -48,7 +48,7 @@
     <div class="btns"><button id="shuffle" class="icon" aria-label="Shuffle the playlist"><svg><use href="#i-shuffle"/></svg></button><button id="prev" class="icon" aria-label="Previous"><svg><use href="#i-prev"/></svg></button><button id="play" class="playbtn" aria-label="Play"><svg><use href="#i-play"/></svg></button><button id="next" class="icon" aria-label="Next"><svg><use href="#i-next"/></svg></button><button id="repeat" class="icon" aria-label="Repeat playlist" aria-pressed="true"><svg><use href="#i-repeat"/></svg></button></div>
   </section>
 
-  <section id="playlist"><div class="head"><h3>Playlist</h3><button id="clear" class="text" hidden>Clear</button><button id="add" class="primary">Add</button></div><ol id="list"></ol><p id="empty" class="quiet">Add songs from your phone, a movie from your gallery, or a YouTube video or playlist. They appear on every device here.</p></section>
+  <section id="playlist"><div class="head"><h3>Playlist</h3><button id="clear" class="text" hidden>Clear</button><button id="add" class="primary">Add</button></div><input id="find" type="search" placeholder="Search the playlist" aria-label="Search the playlist" autocomplete="off" hidden><ol id="list"></ol><p id="empty" class="quiet">Add songs from your phone, a movie from your gallery, or a YouTube video or playlist. They appear on every device here.</p></section>
 </main>
 
 <dialog id="addDlg" aria-label="Add"><h3>Add to the room</h3>
@@ -82,6 +82,7 @@
 <symbol id="i-note" viewBox="0 0 24 24"><path class="ln" d="M9 18V5l10-2v13"/><circle cx="6.500" cy="18" r="3"/><circle cx="16.500" cy="16" r="3"/></symbol>
 <symbol id="i-film" viewBox="0 0 24 24"><rect class="ln" x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9v6l5-3z"/></symbol>
 <symbol id="i-tab" viewBox="0 0 24 24"><path class="ln" d="M3 18V7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+<symbol id="i-cc" viewBox="0 0 24 24"><rect class="ln" x="3" y="5" width="18" height="14" rx="2.500"/><path class="ln" d="M10.500 10.200a2.300 2.300 0 1 0 0 3.600M17 10.200a2.300 2.300 0 1 0 0 3.600"/></symbol>
 <symbol id="i-x" viewBox="0 0 24 24"><path class="ln" d="M6 6l12 12M18 6L6 18"/></symbol>
 <symbol id="i-up" viewBox="0 0 24 24"><path class="ln" d="M12 19V6M6 11l6-6 6 6"/></symbol>
 </defs></svg>

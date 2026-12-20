@@ -19,7 +19,10 @@ HTTPS is required, and GitHub Pages provides it. After you change a file, raise 
 - **Songs:** the file is copied to every device, checked by SHA-256, then started against a shared clock. Drift is corrected continuously.
 - **Movies:** any device in the room can open one (including an iPhone). The picture shows on that device and the sound goes live to everyone, through the host. The sound is read half a second ahead, so nobody hears it late.
 - **YouTube:** paste a video or a playlist link. Each device runs YouTube's own player, and the others follow the host's position. Videos whose owners block embedding are skipped.
-- **Browser tab:** Chrome or Edge on a computer only.
+- **Browser tab:** any computer in the room (Chrome or Edge) can share a tab's sound.
+- **Subtitles:** on the device showing a movie, press CC and pick an `.srt` or `.vtt` file.
+- **Keyboard (computers):** Space play/pause, ← → seek 10 s, ↑ ↓ volume, N next, P previous.
+- **Each device** shows whether it is in sync, its round-trip delay to the host, and "via relay" when it isn't connected directly.
 
 ## Limits set by phones and browsers
 

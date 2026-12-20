@@ -64,7 +64,7 @@ async function fillTitles() {
 }
 
 function endLive() {
-  if (S.kind === 'movie' && S.owner && S.owner !== myId) linkOf(S.owner)?.send({ t: 'mclose' });
+  if ((S.kind === 'movie' || S.kind === 'tab') && S.owner && S.owner !== myId) linkOf(S.owner)?.send({ t: 'mclose' });
   if (movie) { movie.close(); movie = null; }
   if (tab) { tab.close(); tab = null; }
   listener.stop(); room?.all({ t: 'flush' });
@@ -167,7 +167,7 @@ function hostMessage(l, m) {
     toast(`${p.name} joined`); devices = []; return;
   }
   if (!p) return;
-  if (m.t === 'status') { p.ready = m.ready; p.bad = m.bad; p.audio = !!m.audio; p.status = str(m.s, 40); }
+  if (m.t === 'status') { p.ready = m.ready; p.bad = m.bad; p.audio = !!m.audio; const r = Math.round(num(m.rtt)); p.status = str(m.s, 40) + (r > 0 && r < 5000 ? ` · ${r} ms` : ''); }
   if (m.t === 'need') { const i = item(m.id); if (i?.kind === 'song' && i.ok) files.get(i.id).then(b => b && l.sendFile(i.id, b)); }
   if (m.t === 'cmd' && S.open && Object.hasOwn(actions, m.a)) actions[m.a](m.v);
   if (m.t === 'movie' && S.open) {
@@ -175,8 +175,14 @@ function hostMessage(l, m) {
     commit({ ...blank(), repeat: S.repeat, open: S.open, kind: 'movie', owner: p.id, title: str(m.title, 200) || 'Movie', dur: Math.max(0, num(m.dur)), playing: false, pos: 0, at: clock.hostNow() });
     room.all({ t: 'flush', reset: true });
   }
+  if (m.t === 'tab' && S.open) {
+    endLive(); listener.gen = 0;
+    commit({ ...blank(), repeat: S.repeat, open: S.open, kind: 'tab', owner: p.id, title: `Sound from ${p.name}’s browser tab`, playing: true, at: clock.hostNow() });
+    room.all({ t: 'flush', reset: true });
+  }
+  if (m.t === 'tabend' && S.kind === 'tab' && S.owner === p.id) { listener.stop(); room.all({ t: 'flush' }); commit({ ...blank(), repeat: S.repeat, open: S.open }); }
   if (m.t === 'mstate' && S.kind === 'movie' && S.owner === p.id) commit({ playing: !!m.playing, pos: Math.max(0, num(m.pos)), at: num(m.at), dur: Math.max(0, num(m.dur)) || S.dur });
-  if (m.t === 'flush' && S.kind === 'movie' && S.owner === p.id) { const gen = Number.isInteger(m.gen) ? m.gen : undefined; listener.stop(gen); room.all({ t: 'flush', gen }); }
+  if (m.t === 'flush' && (S.kind === 'movie' || S.kind === 'tab') && S.owner === p.id) { const gen = Number.isInteger(m.gen) ? m.gen : undefined; listener.stop(gen); room.all({ t: 'flush', gen }); }
   if (m.t === 'add' && S.open && Array.isArray(m.items)) {
     for (const raw of m.items.slice(0, MAX_ITEMS)) {
       const i = cleanItem(raw); if (!i || item(i.id) || items.length >= MAX_ITEMS) continue;
@@ -198,10 +204,10 @@ function guestMessage(l, m) {
     S = { kind: k, item: str(s.item, 64) || null, owner: str(s.owner, 32) || null, title: str(s.title, 200), artist: str(s.artist, 120), dur: num(s.dur), playing: !!s.playing, wait: !!s.wait, pos: num(s.pos), at: num(s.at), repeat: !!s.repeat, open: !!s.open };
     apply();
   }
-  if (m.t === 'devices' && Array.isArray(m.d)) { devices = m.d.slice(0, 12).map(d => ({ id: str(d?.id, 32), name: str(d?.name, 18), s: str(d?.s, 40), host: !!d?.host })); drawDevices(); }
+  if (m.t === 'devices' && Array.isArray(m.d)) { devices = m.d.slice(0, 12).map(d => ({ id: str(d?.id, 32), name: str(d?.name, 18), s: str(d?.s, 60), host: !!d?.host })); drawDevices(); }
   if (m.t === 'flush') { if (m.reset) listener.gen = 0; listener.stop(Number.isInteger(m.gen) ? m.gen : undefined); }
   if (m.t === 'mcmd' && movie && ['toggle', 'seek', 'next', 'prev'].includes(m.a)) movieAct(m.a, m.v);
-  if (m.t === 'mclose' && movie) { movie.close(); movie = null; draw(); }
+  if (m.t === 'mclose') { if (movie) { movie.close(); movie = null; } if (tab) { tab.close(); tab = null; } draw(); }
   if (m.t === 'ticks' && Number.isFinite(m.at)) ticks(m.at);
   if (m.t === 'resync') { clock.reset(); pingBurst(); }
   if (m.t === 'need') { if (mine.has(m.id)) files.get(m.id).then(b => b && l.sendFile(m.id, b)); }
@@ -223,9 +229,9 @@ async function fetchSongs() { // guests copy songs ahead of time, the next ones 
 const handlers = {
   message: (l, m) => host ? hostMessage(l, m) : guestMessage(l, m),
   pcm: (l, d) => {
-    if (!host) { if ((S.kind === 'movie' || S.kind === 'tab') && !movie) listener.play(d); return; }
-    // A guest's movie: pass its sound on to everyone else.
-    if (S.kind === 'movie' && S.owner && S.owner === peers.get(l)?.id) { for (const o of room.links) if (o !== l) o.pcm(d); listener.play(d); }
+    if (!host) { if ((S.kind === 'movie' || S.kind === 'tab') && !movie && !tab) listener.play(d); return; }
+    // A guest's movie or tab: pass its sound on to everyone else.
+    if ((S.kind === 'movie' || S.kind === 'tab') && S.owner && S.owner === peers.get(l)?.id) { for (const o of room.links) if (o !== l) o.pcm(d); listener.play(d); }
   },
   acceptFile: (l, m) => { const i = item(m?.id); return !!i && i.kind === 'song' && m.size === i.size && (host ? !i.ok && i.from === l : fetching?.id === m.id); },
   progress: (l, id, f) => { progress[id] = f; if (fetching?.id === id) fetching.at = now(); },
@@ -239,7 +245,7 @@ const handlers = {
     room?.links.delete(l);
     if (host) {
       const p = peers.get(l); peers.delete(l); if (p?.id) toast(`${p.name} left`);
-      if (p?.id && S.kind === 'movie' && S.owner === p.id && !linkOf(p.id)) { listener.stop(); room.all({ t: 'flush' }); commit({ ...blank(), repeat: S.repeat, open: S.open }); }
+      if (p?.id && (S.kind === 'movie' || S.kind === 'tab') && S.owner === p.id && !linkOf(p.id)) { listener.stop(); room.all({ t: 'flush' }); commit({ ...blank(), repeat: S.repeat, open: S.open }); }
       const n = items.length; items = items.filter(i => i.ok || i.from !== l); if (items.length !== n) listChanged();
     } else if (!left && l === upstream) { upstream = null; fetching = null; reconnect(); }
   }
@@ -255,11 +261,12 @@ function myStatus() {
     if (S.playing && songs.src) return Math.abs(songs.drift) < 0.04 ? 'in sync' : 'catching up';
   }
   if (S.kind === 'yt' && S.playing) return yt?.isBlocked ? 'tap the video' : S.wait ? 'starting' : Math.abs(yt?.err || 0) < 0.3 ? 'in sync' : 'catching up';
-  if ((S.kind === 'movie' || S.kind === 'tab') && S.playing) return listener.live.size || tab ? 'in sync' : 'catching up';
+  if (S.kind === 'tab' && tab) return 'sharing a tab';
+  if ((S.kind === 'movie' || S.kind === 'tab') && S.playing) return listener.live.size ? 'in sync' : 'catching up';
   if (S.kind === 'movie' && movie) return 'has the movie';
   return 'ready';
 }
-function sendStatus() { upstream?.send({ t: 'status', s: myStatus() + (route === 'relay' ? ' · via relay' : ''), audio: audio.running, ready: songs.cache.has(S.item) ? S.item : null, bad: songs.bad.has(S.item) ? S.item : null }); }
+function sendStatus() { upstream?.send({ t: 'status', rtt: Number.isFinite(clock.error) ? Math.round(clock.error * 2000) : 0, s: myStatus() + (route === 'relay' ? ' · via relay' : ''), audio: audio.running, ready: songs.cache.has(S.item) ? S.item : null, bad: songs.bad.has(S.item) ? S.item : null }); }
 
 function apply() {
   if (left) return;
@@ -280,6 +287,7 @@ function apply() {
   if (S.kind !== 'movie' && S.kind !== 'tab') listener.reset();
   // Someone else's movie or song took over: let go of mine.
   if (movie && !host && ((S.owner && S.owner !== myId) || (S.kind !== 'movie' && now() - movieSince > 6))) { movie.close(); movie = null; }
+  if (tab && !host && ((S.owner && S.owner !== myId) || (S.kind !== 'tab' && now() - movieSince > 6))) { tab.close(); tab = null; }
   draw(); keepAwake(); fetchSongs(); media();
 }
 // Title and buttons on the lock screen and in the notification area.
@@ -364,12 +372,12 @@ function enter() {
   $('roomCode').textContent = $('codeBig').textContent = room.code;
   const q = qrcode(0, 'M'); q.addData(link()); q.make(); $('qr').innerHTML = q.createSvgTag({ scalable: true, margin: 0 });
   history.replaceState(null, '', location.pathname + location.search);
-  $('tabRow').hidden = !host || !canShareTab(); $('openRow').hidden = !host; $('keep').hidden = host;
+  $('openRow').hidden = !host; $('keep').hidden = host;
   drawList(); drawDevices(); apply();
 }
 function leave(msg = '') {
   if (left) return; left = true; if (host) { endLive(); room.all({ t: 'bye' }); ls.set('room', null); }
-  else if (movie) { movie.close(); movie = null; }
+  else { if (movie) { movie.close(); movie = null; } if (tab) { tab.close(); tab = null; } }
   songs.set(null); listener.stop(); yt?.destroy(); yt = null; const r = room; room = upstream = null; fetching = null; progress = {};
   setTimeout(() => r?.end(), 250); S = blank(); keepAwake(); banner('');
   document.querySelectorAll('dialog[open]').forEach(d => d.close());
@@ -425,9 +433,18 @@ async function openMovie(f) {
   movieSince = now(); toast('Ready. Press play.');
 }
 async function openTab() {
-  $('addDlg').close(); endLive(); const t = new Tab({ emit, ended: () => { endLive(); commit({ ...blank(), repeat: S.repeat, open: S.open }); } });
+  if (!host && !S.open) return toast('Only the person who started the room can add to it.');
+  $('addDlg').close(); if (!audio.running) await audio.unlock();
+  if (host) endLive(); else if (movie) { movie.close(); movie = null; }
+  const t = new Tab({
+    emit: host ? emit : b => upstream?.pcm(b),
+    ended: () => { if (tab !== t) return; if (host) { endLive(); commit({ ...blank(), repeat: S.repeat, open: S.open }); } else { tab.close(); tab = null; upstream?.send({ t: 'tabend' }); } }
+  });
   try { await t.open(); } catch (e) { t.close(); return toast(e.message === 'noaudio' ? 'No sound was shared. Choose a tab and turn on “Also share tab audio”.' : 'Tab sharing was cancelled.'); }
-  tab = t; commit({ ...blank(), kind: 'tab', title: 'Sound from a browser tab', playing: true, repeat: S.repeat, open: S.open });
+  tab = t; movieSince = now(); listener.gen = 0;
+  if (host) commit({ ...blank(), kind: 'tab', owner: myId, title: 'Sound from a browser tab', playing: true, repeat: S.repeat, open: S.open });
+  else upstream?.send({ t: 'tab' });
+  toast('Sharing the tab’s sound. Stop sharing in the browser to end it.');
 }
 
 // ---------------- drawing ----------------
@@ -435,15 +452,17 @@ function draw() {
   $('room').classList.toggle('playing', S.playing && !S.wait);
   $('title').textContent = S.title || 'Nothing playing yet'; $('artist').textContent = S.artist;
   const showVideo = !!movie, showYt = S.kind === 'yt';
-  $('screen').hidden = !showVideo && !showYt; $('video').hidden = !showVideo; $('yt').hidden = !showYt; $('full').hidden = !showVideo;
+  $('screen').hidden = !showVideo && !showYt; $('video').hidden = !showVideo; $('yt').hidden = !showYt; $('full').hidden = $('subs').hidden = !showVideo;
+  if (!movie) $('video').querySelectorAll('track').forEach(x => { URL.revokeObjectURL(x.src); x.remove(); });
   if (S.kind === 'movie' && !movie) $('artist').textContent = `Picture on ${devices.find(d => d.id === S.owner)?.name || 'the other device'}`;
-  $('movieRow').hidden = !host && !S.open; $('clear').hidden = !items.length || (!host && !S.open);
+  $('movieRow').hidden = !host && !S.open; $('tabRow').hidden = !canShareTab() || (!host && !S.open); $('clear').hidden = !items.length || (!host && !S.open);
   $('play').querySelector('use').setAttribute('href', S.playing ? '#i-pause' : '#i-play'); $('play').setAttribute('aria-label', S.playing ? 'Pause' : 'Play');
   const mv = S.kind === 'movie'; $('prev').setAttribute('aria-label', mv ? 'Back 10 seconds' : 'Previous'); $('next').setAttribute('aria-label', mv ? 'Forward 10 seconds' : 'Next');
   for (const b of ['play', 'prev', 'next', 'seek']) $(b).disabled = S.kind === 'tab' || (!S.kind && !items.length);
   $('repeat').setAttribute('aria-pressed', S.repeat); $('open').checked = S.open;
   document.title = S.playing ? S.title : 'Twinjack';
   for (const li of $('list').children) li.classList.toggle('on', li.dataset.id === S.item);
+  if (S.item !== shownItem) { shownItem = S.item; const li = [...$('list').children].find(l => l.dataset.id === S.item); if (li && items.length > 6) li.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
   drawTime();
 }
 function drawTime() {
@@ -452,7 +471,7 @@ function drawTime() {
   $('seek').setAttribute('aria-valuetext', `${mmss(p)} of ${mmss(S.dur)}`);
 }
 function drawList() {
-  $('empty').hidden = items.length > 0;
+  $('empty').hidden = items.length > 0; $('find').hidden = items.length < 9; if ($('find').hidden) $('find').value = '';
   $('list').replaceChildren(...items.map((i, k) => {
     const sub = !i.ok ? 'Arriving…' : [i.kind === 'yt' ? (i.artist ? 'YouTube · ' + i.artist : 'YouTube') : i.artist, i.dur ? mmss(i.dur) : ''].filter(Boolean).join(', ');
     const main = el('button', { className: 'it', onclick: () => act('item', i.id) }, el('b', { textContent: i.title }), el('small', { textContent: sub }));
@@ -460,8 +479,13 @@ function drawList() {
     const x = el('button', { className: 'icon', ariaLabel: `Remove ${i.title}`, onclick: () => act('remove', i.id) }, icon('x'));
     const li = el('li', { className: i.id === S.item ? 'on' : '' }, main, up, x); li.dataset.id = i.id; return li;
   }));
-  draw(); // buttons depend on whether there is anything to play
+  filterList(); draw(); // buttons depend on whether there is anything to play
 }
+function filterList() {
+  const q = $('find').value.trim().toLowerCase();
+  for (const li of $('list').children) { const i = item(li.dataset.id); li.hidden = !!q && !!i && !`${i.title} ${i.artist}`.toLowerCase().includes(q); }
+}
+let shownItem = null;
 function drawDevices() {
   const ds = devices.length ? devices : [{ id: myId, name: myName(), s: myStatus() }], alone = ds.length === 1, n = ds.length + (alone ? 1 : 0), W = 360, H = 104;
   let p = `<path d="M180 0V30" stroke="var(--paper)"/>`, flow = '';
@@ -519,6 +543,32 @@ $('keep').onclick = async () => {
   const l = ((await meta.get('list')) || []).map(cleanItem).filter(Boolean); let n = 0;
   for (const i of items) { if (l.some(x => x.id === i.id)) continue; if (i.kind === 'song') { const b = await files.get(i.id); if (!b) continue; await files.put(i.id, b, true); } l.push({ ...i, ok: true }); n++; }
   await meta.set('list', l); toast(n ? `Saved ${n} to this device` : 'Already saved');
+};
+$('find').oninput = filterList;
+// Keyboard, on computers: Space play/pause, arrows seek and volume, N next, P previous.
+document.addEventListener('keydown', e => {
+  const tag = e.target.tagName;
+  if (left || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]') || /^(INPUT|TEXTAREA|SELECT)$/.test(tag) || (tag === 'BUTTON' && (e.key === ' ' || e.key === 'Enter'))) return;
+  const k = e.key.toLowerCase(), vol = d => { const v = Math.max(0, Math.min(1, audio.volume + d)); audio.setVolume(v); $('vol').value = v; ls.set('vol', v); toast(`Volume ${Math.round(v * 100)}%`); };
+  if (k === ' ' || k === 'k') { e.preventDefault(); $('play').click(); }
+  else if (k === 'arrowright' && S.kind !== 'tab') { e.preventDefault(); act('seek', posNow() + 10); }
+  else if (k === 'arrowleft' && S.kind !== 'tab') { e.preventDefault(); act('seek', posNow() - 10); }
+  else if (k === 'arrowup') { e.preventDefault(); vol(0.1); }
+  else if (k === 'arrowdown') { e.preventDefault(); vol(-0.1); }
+  else if (k === 'n') act('next');
+  else if (k === 'p') act('prev');
+});
+// Subtitles for a movie, shown on the device with the picture.
+const srtToVtt = t => 'WEBVTT\n\n' + t.replace(/\r/g, '').replace(/^\uFEFF/, '').replace(/(\d\d:\d\d:\d\d),(\d\d\d)/g, '$1.$2');
+$('subs').onclick = () => $('subFile').click();
+$('subFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f || !movie) return;
+  try {
+    let t = await f.text(); if (!/^\uFEFF?WEBVTT/.test(t)) t = srtToVtt(t);
+    const v = $('video'); v.querySelectorAll('track').forEach(x => { URL.revokeObjectURL(x.src); x.remove(); });
+    const tr = Object.assign(document.createElement('track'), { kind: 'subtitles', label: 'Subtitles', srclang: 'en', src: URL.createObjectURL(new Blob([t], { type: 'text/vtt' })), default: true });
+    v.append(tr); tr.track.mode = 'showing'; toast('Subtitles on');
+  } catch { toast('Couldn’t read those subtitles. Use an .srt or .vtt file.'); }
 };
 document.querySelectorAll('.close').forEach(b => b.onclick = () => b.closest('dialog').close());
 document.querySelectorAll('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
