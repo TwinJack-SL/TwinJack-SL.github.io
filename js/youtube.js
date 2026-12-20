@@ -12,6 +12,45 @@ export function ytId(s) {
     return /^[\w-]{11}$/.test(id || '') ? id : null;
   } catch { return null; }
 }
+// The playlist id in a link, e.g. youtube.com/playlist?list=PL… or watch?v=…&list=…
+export function ytList(s) {
+  const m = String(s).trim().match(/https?:\/\/\S+/); if (!m) return /^(PL|OL|UU|FL|LL|RD)[\w-]{10,}$/.test(String(s).trim()) ? String(s).trim() : null;
+  try { const l = new URL(m[0]).searchParams.get('list'); return /^[\w-]{10,64}$/.test(l || '') ? l : null; } catch { return null; }
+}
+
+// The video ids in a playlist, read with a hidden YouTube player (no account or key needed).
+export async function playlistIds(list) {
+  await loadApi();
+  const box = document.createElement('div'); box.style.cssText = 'position:fixed;left:-9999px;top:0;width:320px;height:180px;opacity:0;pointer-events:none';
+  const el = document.createElement('div'); box.append(el); document.body.append(box);
+  try {
+    return await new Promise((res, rej) => {
+      let p, tries = 0;
+      const t = setTimeout(() => rej(new Error('slow')), 20000);
+      const look = () => {
+        const ids = p.getPlaylist?.();
+        if (ids?.length) { clearTimeout(t); return res(ids.filter(id => /^[\w-]{11}$/.test(id))); }
+        if (++tries > 60) { clearTimeout(t); rej(new Error('empty')); } else setTimeout(look, 250);
+      };
+      p = new window.YT.Player(el, {
+        width: 320, height: 180, playerVars: { listType: 'playlist', list, playsinline: 1, origin: location.origin },
+        events: { onReady: look, onError: () => { clearTimeout(t); rej(new Error('private')); } }
+      });
+    });
+  } finally { setTimeout(() => box.remove(), 100); }
+}
+
+// A video's title, from YouTube's public oEmbed service.
+export async function ytTitle(id) {
+  const u = encodeURIComponent('https://www.youtube.com/watch?v=' + id);
+  for (const src of ['https://www.youtube.com/oembed?format=json&url=' + u, 'https://noembed.com/embed?url=' + u]) {
+    try {
+      const r = await fetch(src, { signal: AbortSignal.timeout?.(6000) }); if (!r.ok) continue;
+      const j = await r.json(); if (typeof j.title === 'string' && j.title) return { title: j.title.slice(0, 200), artist: String(j.author_name || '').slice(0, 120) };
+    } catch {}
+  }
+  return null;
+}
 let api;
 const loadApi = () => api ??= new Promise((res, rej) => {
   if (window.YT?.Player) return res();
@@ -38,7 +77,7 @@ export class YT {
         events: {
           onReady: () => { this.ok = true; this.apply(true); },
           onStateChange: e => this.changed(e.data),
-          onError: e => this.h.error([101, 150].includes(e.data) ? 'The owner of this video doesn’t allow it outside YouTube. Pick another one.' : 'YouTube can’t play this video.')
+          onError: e => { this.h.error([101, 150].includes(e.data) ? 'The owner of this video doesn’t allow it outside YouTube. Skipping it.' : 'YouTube can’t play this video. Skipping it.'); this.h.failed?.(this.loaded); }
         }
       });
       this.iv = setInterval(() => this.tick(), 200);

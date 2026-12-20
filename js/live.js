@@ -66,22 +66,31 @@ async function tap(input, lead, emit) {
   return t;
 }
 
+const once = (el, ev, ms) => new Promise((res, rej) => {
+  const t = setTimeout(() => { el.removeEventListener(ev, ok); rej(new Error('slow')); }, ms);
+  const ok = () => { clearTimeout(t); res(); }; el.addEventListener(ev, ok, { once: true });
+});
+
 export class Movie {
   constructor(file, video, hooks) {
     this.h = hooks; this.video = video; this.url = URL.createObjectURL(file);
-    this.sound = new Audio(); this.sound.preload = 'auto'; this.sound.playsInline = true;
-    this.playing = false; this.lag = [];
+    // The sound is read from its own element, ahead of the picture.
+    this.sound = new Audio(); this.sound.preload = 'auto'; this.sound.setAttribute('playsinline', '');
+    this.playing = false; this.lag = []; this.from = 0;
   }
   async open() {
-    const ready = el => new Promise((res, rej) => {
-      const t = setTimeout(() => rej(new Error('slow')), 20000);
-      el.onloadedmetadata = () => { clearTimeout(t); res(); };
-      el.onerror = () => { clearTimeout(t); rej(new Error('format')); };
-      el.src = this.url; el.load?.();
-    });
-    this.video.muted = true;
-    await Promise.all([ready(this.sound), ready(this.video)]);
-    this.dur = this.sound.duration;
+    const v = this.video;
+    v.muted = true; v.playsInline = true; v.preload = 'auto';
+    v.src = this.url; this.sound.src = this.url;
+    v.load(); this.sound.load();
+    // iPhones load a video only when it is played. A muted video may be played at any
+    // time, so a quick play and pause makes it load.
+    const fail = new Promise((_, rej) => { v.onerror = () => rej(new Error('format')); });
+    const meta = once(v, 'loadedmetadata', 25000);
+    const nudge = setTimeout(() => { if (v.readyState < 1) v.play().then(() => v.pause()).catch(() => {}); }, 1200);
+    try { await Promise.race([v.readyState >= 1 ? Promise.resolve() : meta, fail]); } finally { clearTimeout(nudge); v.onerror = null; }
+    v.pause(); if (v.currentTime) v.currentTime = 0;
+    this.dur = Number.isFinite(v.duration) ? v.duration : 0;
     this.node = audio.ctx.createMediaElementSource(this.sound);
     this.tap = await tap(this.node, MOVIE_LEAD, b => this.h.emit(b));
     this.sound.onended = () => setTimeout(() => this.playing && this.h.ended(), MOVIE_LEAD * 1000);
@@ -89,21 +98,31 @@ export class Movie {
   }
   // What people are seeing and hearing right now.
   get pos() { return this.playing ? Math.max(this.from, this.sound.currentTime - MOVIE_LEAD) : this.video.currentTime; }
-  async play() {
-    if (this.playing) return;
-    this.from = this.video.currentTime; this.sound.currentTime = this.from; this.lag = [];
-    // Sent first, so the opening moment isn't lost while the player spins up.
-    this.tap.start(); this.playing = true;
-    try { await this.sound.play(); } catch (e) { this.playing = false; this.tap.stop(); throw e; }
+  // Where the sound heard now is, for telling the others (may be just behind `from`).
+  get heardPos() { return this.playing ? this.sound.currentTime - MOVIE_LEAD : this.video.currentTime; }
+  // sound.play() is called straight away, so an iPhone counts it as part of the tap.
+  play() {
+    if (this.playing || this.starting) return this.starting || Promise.resolve();
+    const s = this.sound; this.from = this.video.currentTime; this.lag = [];
+    const started = s.play();
+    return this.starting = (async () => {
+      try {
+        await started;
+        if (s.readyState < 1) await once(s, 'loadedmetadata', 15000);
+        if (Math.abs(s.currentTime - this.from) > 0.05) { const sk = once(s, 'seeked', 5000).catch(() => {}); s.currentTime = this.from; await sk; }
+        this.lag = []; this.tap.start(); this.playing = true;
+      } catch (e) { s.pause(); throw e; }
+      finally { this.starting = null; }
+    })();
   }
   pause() {
-    if (!this.playing) return this.tap?.stop();
+    if (!this.playing) { this.sound.pause(); return this.tap?.stop(); }
     const p = this.pos; this.playing = false; const g = this.tap.stop();
     this.sound.pause(); this.video.pause(); this.video.currentTime = p; return g;
   }
   async seek(p) {
     const was = this.playing, g = this.pause();
-    this.video.currentTime = Math.max(0, Math.min(this.dur - 0.5, p));
+    this.video.currentTime = Math.max(0, Math.min((this.dur || 1e9) - 0.5, p));
     this.h.flush(g);
     if (was) await this.play();
   }
@@ -120,7 +139,8 @@ export class Movie {
   }
   close() {
     clearInterval(this.iv); this.playing = false; this.tap?.stop(); this.tap?.free(); this.sound.onended = null;
-    this.sound.pause(); this.sound.removeAttribute('src');
+    try { this.node?.disconnect(); } catch {}
+    this.sound.pause(); this.sound.removeAttribute('src'); this.sound.load();
     this.video.pause(); this.video.removeAttribute('src'); this.video.load(); URL.revokeObjectURL(this.url);
   }
 }

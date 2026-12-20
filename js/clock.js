@@ -21,10 +21,12 @@ export class SharedClock {
       if (++this.odd >= 3) { this.samples = []; this.odd = 0; } else return;
     } else this.odd = 0;
     this.samples.push({ off: h - (t0 + t1) / 2, rtt, at: t1 });
-    this.samples = this.samples.filter(s => t1 - s.at < 45);
+    this.samples = this.samples.filter(s => t1 - s.at < 60).slice(-60);
     // The quickest round trips carry the least uncertainty.
-    const best = [...this.samples].sort((a, b) => a.rtt - b.rtt).slice(0, 5);
-    this.offset = median(best.map(s => s.off));
+    const best = [...this.samples].sort((a, b) => a.rtt - b.rtt).slice(0, 5), off = median(best.map(s => s.off));
+    // Wi-Fi on phones naps between packets, so round trips vary a lot. Small changes
+    // are eased in, so playback isn't jolted each time a new measurement lands.
+    this.offset = this.samples.length < 6 || Math.abs(off - this.offset) > 0.05 ? off : this.offset + (off - this.offset) * 0.3;
     this.error = best[0].rtt / 2;
   }
   hostNow() { return now() + this.offset; }

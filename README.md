@@ -14,10 +14,11 @@ HTTPS is required, and GitHub Pages provides it. After you change a file, raise 
 ## How it works
 
 - **Connection:** WebRTC data channels, directly between devices and encrypted. The phones should share a Wi-Fi network or a hotspot.
-- **Finding the room:** the public PeerJS server introduces devices by room code. It needs internet and never sees your songs. If a direct connection fails, PeerJS's relay may carry the encrypted traffic. Use your own server by editing `js/config.js`.
+- **Finding the room:** the public PeerJS server introduces devices by room code. It needs internet and never sees your songs.
+- **When phones can't reach each other directly** (mobile data, guest Wi-Fi, routers that keep devices apart), a TURN relay carries the encrypted traffic. A few free public relays are built in. For a dependable one, make a free TURN account at metered.ca and put its credentials link in `TURN_CREDENTIALS_URL` in `js/config.js`.
 - **Songs:** the file is copied to every device, checked by SHA-256, then started against a shared clock. Drift is corrected continuously.
-- **Movies:** picture on the host, sound sent live to everyone. The sound is read half a second ahead, so nobody hears it late.
-- **YouTube:** each device runs YouTube's own player, and the others follow the host's position.
+- **Movies:** any device in the room can open one (including an iPhone). The picture shows on that device and the sound goes live to everyone, through the host. The sound is read half a second ahead, so nobody hears it late.
+- **YouTube:** paste a video or a playlist link. Each device runs YouTube's own player, and the others follow the host's position. Videos whose owners block embedding are skipped.
 - **Browser tab:** Chrome or Edge on a computer only.
 
 ## Limits set by phones and browsers
@@ -25,7 +26,7 @@ HTTPS is required, and GitHub Pages provides it. After you change a file, raise 
 - Bluetooth can't carry the sound between phones from a web app.
 - Sound from Spotify, Apple Music, Netflix and other apps can't be captured by a web page on a phone.
 - Keep the app on screen. An iPhone pauses web audio when it locks.
-- Movies are started by the person who opened the room.
+- On iPhone, the first play of a movie has to be tapped on the phone that has the movie.
 
 ## Files
 

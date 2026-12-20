@@ -84,3 +84,4 @@ output{float:right;color:var(--c0)}
 #toast.show{opacity:1}
 @media(min-width:60rem){dialog{margin:auto;border-radius:1.4rem}main{padding-top:2rem}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.head #clear{margin-left:auto;margin-right:.35rem}

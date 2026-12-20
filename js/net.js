@@ -1,5 +1,5 @@
 // Rooms. One host, everyone else connects to it directly (WebRTC, encrypted).
-import { PEER_SERVER, ICE_SERVERS, MAX_DEVICES } from './config.js';
+import { PEER_SERVER, ICE_SERVERS, TURN_CREDENTIALS_URL, MAX_DEVICES } from './config.js';
 import { now } from './clock.js';
 
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -8,10 +8,27 @@ export const newCode = () => [...crypto.getRandomValues(new Uint32Array(CODE_LEN
 export const cleanCode = s => [...String(s).toUpperCase()].filter(c => ALPHABET.includes(c)).join('').slice(0, CODE_LEN);
 const peerId = code => 'twinjack-v1-' + code;
 
-const options = () => {
-  const o = { debug: 0, ...(PEER_SERVER || {}) };
-  if (ICE_SERVERS) o.config = { iceServers: ICE_SERVERS };
-  return o;
+// Routes between devices. STUN finds a direct path; when a phone is on mobile data
+// or on Wi-Fi that keeps devices apart, a TURN relay carries the (encrypted) traffic.
+const DEFAULT_ICE = [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
+  { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' },
+  { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turns:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: ['turn:freeturn.net:3478', 'turns:freeturn.tel:5349'], username: 'free', credential: 'free' }
+];
+let extraIce = null;
+async function turnFromUrl() {
+  if (!TURN_CREDENTIALS_URL || extraIce) return extraIce;
+  try {
+    const r = await fetch(TURN_CREDENTIALS_URL, { signal: AbortSignal.timeout?.(4000) });
+    const l = await r.json(); if (Array.isArray(l)) extraIce = l.slice(0, 4);
+  } catch {}
+  return extraIce;
+}
+const options = async () => {
+  const own = await turnFromUrl();
+  const ice = [...(own || []), ...(ICE_SERVERS || DEFAULT_ICE)];
+  return { debug: 0, ...(PEER_SERVER || {}), config: { iceServers: ice } };
 };
 
 const CHUNK = 16 * 1024, HIGH = 512 * 1024;
@@ -34,6 +51,16 @@ class Link {
     });
     conn.on('close', () => this.close());
     conn.on('error', () => this.close());
+  }
+  // 'direct' or 'relay', to show how this device is connected.
+  async route() {
+    try {
+      const st = await this.conn.peerConnection.getStats(); let pair, local;
+      st.forEach(r => { if (r.type === 'transport' && r.selectedCandidatePairId) pair = st.get(r.selectedCandidatePairId); });
+      if (!pair) st.forEach(r => { if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pair ??= r; });
+      if (pair) local = st.get(pair.localCandidateId);
+      return local ? (local.candidateType === 'relay' ? 'relay' : 'direct') : '';
+    } catch { return ''; }
   }
   send(m) { try { if (this.conn.open) this.conn.send(JSON.stringify(m)); } catch {} }
   pcm(buf) { try { if (this.pcmCh.readyState === 'open' && this.pcmCh.bufferedAmount < 256 * 1024) this.pcmCh.send(buf); } catch {} }
@@ -85,6 +112,8 @@ const ERR = {
   'browser-incompatible': 'This browser can’t connect devices. Use Safari on iPhone or Chrome on Android.',
   'peer-unavailable': 'No room with that code. Check the code, and that the other device still has the room open.',
   'network': 'Can’t reach the internet. A connection is needed to find the room.',
+  'ice-failed': 'Found the room, but the phones couldn’t reach each other. Try both on the same Wi-Fi (not a guest network), or join one phone to the other’s hotspot.',
+  'timeout': 'Found the room, but the connection didn’t finish. Check both phones have internet, keep the host’s screen on, and try again.',
 };
 export const explain = e => ERR[e?.type] || (['server-error', 'socket-error', 'socket-closed'].includes(e?.type)
   ? 'The service that introduces devices isn’t answering. Try again in a minute.' : 'Couldn’t connect the devices. Put them on the same Wi-Fi and try again.');
@@ -92,10 +121,11 @@ export const explain = e => ERR[e?.type] || (['server-error', 'socket-error', 's
 export class Room {
   constructor(handlers) { this.h = handlers; this.links = new Set(); this.ended = false; }
 
-  host(code, tries = 0) {
+  async host(code, tries = 0) {
     this.isHost = true; this.code = code;
+    const o = await options();
     return new Promise((res, rej) => {
-      const p = this.peer = new Peer(peerId(code), options());
+      const p = this.peer = new Peer(peerId(code), o);
       let opened = false;
       p.on('open', () => { opened = true; res(); });
       p.on('connection', conn => conn.on('open', () => {
@@ -116,17 +146,20 @@ export class Room {
     });
   }
 
-  join(code) {
+  async join(code) {
     this.isHost = false; this.code = code;
+    const o = await options();
     return new Promise((res, rej) => {
-      const p = this.peer = new Peer(options());
+      const p = this.peer = new Peer(o);
       let done = false;
       const fail = e => { if (done) return; done = true; clearTimeout(t); p.destroy(); rej(e); };
-      const t = setTimeout(() => fail({ type: 'timeout' }), 20000);
+      const t = setTimeout(() => fail({ type: 'timeout' }), 30000);
       p.on('error', fail);
       p.on('open', () => {
         const conn = p.connect(peerId(code), { serialization: 'raw', reliable: true });
         conn.on('error', fail);
+        // Relays can take a while to answer: give up only when every route has failed.
+        conn.on('iceStateChanged', s => { if (s === 'failed') fail({ type: 'ice-failed' }); });
         conn.on('open', () => {
           if (done) return; done = true; clearTimeout(t);
           const l = new Link(conn, this.h); this.links.add(l); res(l);

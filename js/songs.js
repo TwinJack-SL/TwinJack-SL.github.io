@@ -1,11 +1,11 @@
 // Plays a song so that every device is at the same place at the same moment.
-import { clock } from './clock.js';
+import { clock, median } from './clock.js';
 import { audio } from './audio.js';
 import { files } from './store.js';
 
 export const songs = {
   cache: new Map(), loading: new Map(), bad: new Set(),
-  want: null, src: null, drift: 0,
+  want: null, src: null, drift: 0, errs: [], startedAt: 0,
 
   async load(id) {
     if (this.cache.has(id)) return this.cache.get(id);
@@ -46,14 +46,20 @@ export const songs = {
     if (!buf) { this.load(w.id).then(b => { if (b && this.want?.id === w.id) this.tick(); }); return; }
     const c = audio.ctx, t = c.currentTime;
     if (this.src && this.src.id === w.id) {
-      const err = this.actual(t) - this.expected(t);
-      this.drift = err;
-      if (t < this.anchor.T) { if (Math.abs(err) > 0.02) this.stop(); else return; }
-      else if (Math.abs(err) > 0.05) this.stop();
+      const raw = this.actual(t) - this.expected(t);
+      // Phone clocks report in coarse steps, so one reading can be off. Judge by the
+      // middle of the last few readings, not the latest one.
+      this.errs.push(raw); if (this.errs.length > 5) this.errs.shift();
+      const err = this.drift = median(this.errs);
+      if (t < this.anchor.T) return;
+      const sinceStart = t - this.startedAt;
+      // Only jump when far out, and never again straight after a jump: restarting in a
+      // loop is what leaves a phone stuck "catching up" with no sound.
+      if (Math.abs(err) > 0.35 || (Math.abs(err) > 0.09 && sinceStart > 2.5 && this.errs.length >= 3)) this.stop();
       else {
-        // Small drift: lean the speed by at most 0.4 %, too little to hear.
-        const rate = Math.abs(err) < 0.002 ? 1 : 1 - Math.max(-0.004, Math.min(0.004, err * 0.4));
-        if (rate !== this.anchor.rate) {
+        // Lean the speed: at most 0.6 %, too little to hear.
+        const rate = Math.abs(err) < 0.004 ? 1 : 1 - Math.max(-0.006, Math.min(0.006, err * 0.5));
+        if (Math.abs(rate - this.anchor.rate) > 0.0004 || (rate === 1 && this.anchor.rate !== 1)) {
           const T = t + 0.02, pos = this.actual(T);
           this.src.n.playbackRate.setValueAtTime(rate, T);
           this.anchor = { T, pos, rate };
@@ -61,13 +67,13 @@ export const songs = {
         return;
       }
     }
-    let T = t + 0.08, pos = this.expected(T);
+    let T = t + 0.1, pos = this.expected(T);
     if (pos < 0) { T -= pos; pos = 0; }
     if (pos >= buf.duration) return;
     const n = c.createBufferSource(), g = c.createGain();
     n.buffer = buf; n.connect(g).connect(audio.out);
     g.gain.setValueAtTime(0, T); g.gain.linearRampToValueAtTime(1, T + 0.012);
     n.start(T, pos);
-    this.src = { id: w.id, n, g }; this.anchor = { T, pos, rate: 1 };
+    this.src = { id: w.id, n, g }; this.anchor = { T, pos, rate: 1 }; this.startedAt = T; this.errs = []; this.drift = 0;
   }
 };
