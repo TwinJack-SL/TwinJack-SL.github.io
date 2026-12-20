@@ -1,0 +1,442 @@
+import { clock, now } from './clock.js';
+import { audio } from './audio.js';
+import { files, meta, hashOf } from './store.js';
+import { readTags, durationOf } from './tags.js';
+import { Room, newCode, cleanCode, CODE_LEN, explain } from './net.js';
+import { songs } from './songs.js';
+import { listener, Movie, Tab, canShareTab } from './live.js';
+import { YT, ytId } from './youtube.js';
+import { MAX_SONG_MB, MAX_SONG_MINUTES, MAX_ITEMS } from './config.js';
+import qrcode from '../vendor/qrcode.js';
+
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const icon = n => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), u = document.createElementNS(s.namespaceURI, 'use'); u.setAttribute('href', '#i-' + n); s.append(u); return s; };
+const mmss = s => { s = Math.max(0, Math.floor(s || 0)); const h = s / 3600 | 0, m = (s / 60 | 0) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
+const ls = { get(k) { try { return localStorage.getItem('tj.' + k); } catch { return null; } }, set(k, v) { try { v === null ? localStorage.removeItem('tj.' + k) : localStorage.setItem('tj.' + k, v); } catch {} } };
+let toastT; const toast = m => { const t = $('toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 4200); };
+
+const myId = ls.get('id') || [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join(''); ls.set('id', myId);
+const ua = navigator.userAgent, isIOS = /iPhone|iPad|iPod/.test(ua) || (/Mac/.test(ua) && navigator.maxTouchPoints > 1);
+const kindOfPhone = isIOS ? 'iPhone' : /Android/.test(ua) ? 'Android' : 'Computer';
+
+// ---------------- shared room state (the host owns it) ----------------
+const blank = () => ({ kind: null, item: null, title: '', artist: '', dur: 0, playing: false, wait: false, pos: 0, at: 0, repeat: true, open: true });
+let S = blank(), items = [], devices = [], room = null, host = false, left = true;
+let movie = null, tab = null, yt = null, pending = 0, upstream = null, fetching = null, progress = {}, seeking = false, reconnecting = false;
+const peers = new Map(); // host only: link -> {id,name,ready,audio,drift,prog,seen}
+
+const item = id => items.find(i => i.id === id);
+const posNow = () => {
+  if (movie) return movie.pos;
+  const p = S.playing && !S.wait ? S.pos + (clock.hostNow() - S.at) : S.pos;
+  return Math.max(0, S.dur ? Math.min(S.dur, p) : p);
+};
+
+// Everything arriving from another device is checked before it is used.
+const str = (v, n) => typeof v === 'string' ? v.slice(0, n) : '';
+const num = v => Number.isFinite(v) ? v : 0;
+const cleanItem = i => {
+  if (!i || typeof i !== 'object') return null;
+  const base = { title: str(i.title, 200) || 'Untitled', artist: str(i.artist, 120), dur: Math.max(0, Math.min(86400, num(i.dur))), ok: !!i.ok };
+  if (i.kind === 'yt' && /^[\w-]{11}$/.test(i.id)) return { ...base, id: i.id, kind: 'yt', ok: true };
+  if (i.kind === 'song' && /^[0-9a-f]{64}$/.test(i.id) && i.size > 0 && i.size <= MAX_SONG_MB * 1048576) return { ...base, id: i.id, kind: 'song', size: i.size };
+  return null;
+};
+
+// ---------------- host ----------------
+function commit(patch) { Object.assign(S, patch); room?.all({ t: 'state', s: S }); apply(); }
+function saveList() { if (host) meta.set('list', items.filter(i => i.ok).map(({ from, ...i }) => i)); }
+function listChanged() { room?.all({ t: 'list', items: items.map(({ from, ...i }) => i) }); saveList(); drawList(); fetchSongs(); }
+
+function endLive() {
+  if (movie) { movie.close(); movie = null; }
+  if (tab) { tab.close(); tab = null; }
+  listener.stop(); room?.all({ t: 'flush' });
+}
+function startItem(id, pos = 0) {
+  const i = item(id); if (!i) return;
+  if (!i.ok) return toast('That song is still arriving.');
+  endLive(); pending = now() + 15;
+  commit({ kind: i.kind, item: id, title: i.title, artist: i.artist, dur: i.dur, playing: true, wait: true, pos, at: clock.hostNow() });
+}
+function step(d, auto) {
+  const l = items.filter(i => i.ok); if (!l.length) return;
+  let k = l.findIndex(i => i.id === S.item) + d;
+  if (auto && k >= l.length && !S.repeat) return commit({ playing: false, pos: 0 });
+  startItem(l[(k + l.length) % l.length].id);
+}
+const actions = {
+  async toggle(v) {
+    const play = typeof v === 'boolean' ? v : !S.playing; if (play === S.playing) return;
+    if (movie) {
+      if (play) { try { await movie.play(); } catch { return toast('Tap play on the phone with the movie.'); } }
+      else flush(movie.pause());
+      return commit({ playing: play, pos: movie.pos, at: clock.hostNow() });
+    }
+    if (tab) return;
+    if (!S.item) return step(1);
+    if (play) startItem(S.item, S.dur && S.pos > S.dur - 1 ? 0 : S.pos); else commit({ playing: false, wait: false, pos: posNow() });
+  },
+  async seek(p) {
+    p = Math.max(0, Math.min(S.dur || 1e6, num(p)));
+    if (movie) { await movie.seek(p); return commit({ pos: p, at: clock.hostNow() + (S.playing ? 0.5 : 0) }); }
+    if (!S.item) return;
+    commit({ pos: p, at: clock.hostNow() + 0.3, wait: S.kind === 'yt' && S.playing });
+  },
+  next() { movie ? actions.seek(movie.pos + 10) : step(1); },
+  prev() { movie ? actions.seek(movie.pos - 10) : posNow() > 4 ? actions.seek(0) : step(-1); },
+  item(id) { startItem(String(id)); },
+  remove(id) {
+    const i = item(id); if (!i) return;
+    const was = S.item === id; items = items.filter(x => x !== i); files.drop(id); songs.cache.delete(id);
+    if (was) commit({ ...blank(), repeat: S.repeat, open: S.open });
+    listChanged();
+  },
+  up(id) { const k = items.findIndex(i => i.id === id); if (k > 0) { [items[k - 1], items[k]] = [items[k], items[k - 1]]; listChanged(); } },
+  shuffle() { for (let i = items.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [items[i], items[j]] = [items[j], items[i]]; } listChanged(); },
+  repeat() { commit({ repeat: !S.repeat }); },
+  async ticks() { if (S.playing && !tab) await actions.toggle(false); const at = clock.hostNow() + 0.8; room.all({ t: 'ticks', at }); ticks(at); }
+};
+function flush(gen) { listener.stop(gen); room?.all({ t: 'flush', gen }); }
+const act = (a, v) => {
+  if (host) return actions[a]?.(v);
+  if (!S.open) return toast('Only the person who started the room can control playback.');
+  if (!upstream) return toast('Not connected right now.');
+  upstream.send({ t: 'cmd', a, v });
+};
+
+function hostTick() {
+  for (const [l, p] of peers) if (now() - l.alive > 15) l.close();
+  if (S.kind === 'song' && S.wait) {
+    const here = songs.cache.has(S.item);
+    if (songs.bad.has(S.item)) { toast(`This phone can’t play “${S.title}”.`); const i = item(S.item); if (i) i.ok = false; listChanged(); commit({ playing: false, wait: false }); return; }
+    const others = [...peers.values()].every(p => !p.audio || p.ready === S.item || p.bad === S.item);
+    if (here && (others || now() > pending)) {
+      const d = songs.cache.get(S.item).duration, i = item(S.item); if (i && Math.abs(i.dur - d) > 1) { i.dur = d; listChanged(); }
+      commit({ wait: false, dur: d, at: clock.hostNow() + 0.35 });
+    }
+  } else if (S.kind === 'song' && S.playing && S.dur && clock.hostNow() - S.at + S.pos >= S.dur) step(1, true);
+  const d = [{ id: myId, name: myName(), host: true, s: myStatus() }, ...[...peers.values()].filter(p => p.id).map(p => ({ id: p.id, name: p.name, s: p.status }))];
+  if (JSON.stringify(d) !== JSON.stringify(devices)) { devices = d; room.all({ t: 'devices', d }); drawDevices(); }
+}
+
+function hostMessage(l, m) {
+  let p = peers.get(l);
+  if (m.t === 'ping') return l.send({ t: 'pong', t0: m.t0, h: now() });
+  if (m.t === 'hello') {
+    const id = str(m.id, 32); for (const [ol, op] of peers) if (op.id === id && ol !== l) ol.close();
+    p = { id, name: str(m.name, 18) || 'Guest', audio: false, status: 'connecting' }; peers.set(l, p);
+    l.send({ t: 'list', items: items.map(({ from, ...i }) => i) }); l.send({ t: 'state', s: S });
+    toast(`${p.name} joined`); devices = []; return;
+  }
+  if (!p) return;
+  if (m.t === 'status') { p.ready = m.ready; p.bad = m.bad; p.audio = !!m.audio; p.status = str(m.s, 40); }
+  if (m.t === 'need') { const i = item(m.id); if (i?.kind === 'song' && i.ok) files.get(i.id).then(b => b && l.sendFile(i.id, b)); }
+  if (m.t === 'cmd' && S.open && Object.hasOwn(actions, m.a)) actions[m.a](m.v);
+  if (m.t === 'add' && S.open && Array.isArray(m.items)) {
+    for (const raw of m.items.slice(0, 100)) {
+      const i = cleanItem(raw); if (!i || item(i.id) || items.length >= MAX_ITEMS) continue;
+      i.ok = i.kind === 'yt'; i.from = l; items.push(i);
+      if (i.kind === 'song') l.send({ t: 'need', id: i.id });
+    }
+    listChanged();
+  }
+}
+
+// ---------------- guest ----------------
+function guestMessage(l, m) {
+  if (m.t === 'pong') clock.add(num(m.t0), m.h, now());
+  if (m.t === 'full') { leave('That room is full.'); }
+  if (m.t === 'bye') { leave('The room was closed.'); }
+  if (m.t === 'list' && Array.isArray(m.items)) { items = m.items.slice(0, MAX_ITEMS).map(cleanItem).filter(Boolean); drawList(); fetchSongs(); }
+  if (m.t === 'state' && m.s) {
+    const s = m.s, k = ['song', 'yt', 'movie', 'tab'].includes(s.kind) ? s.kind : null;
+    S = { kind: k, item: str(s.item, 64) || null, title: str(s.title, 200), artist: str(s.artist, 120), dur: num(s.dur), playing: !!s.playing, wait: !!s.wait, pos: num(s.pos), at: num(s.at), repeat: !!s.repeat, open: !!s.open };
+    apply();
+  }
+  if (m.t === 'devices' && Array.isArray(m.d)) { devices = m.d.slice(0, 12).map(d => ({ id: str(d?.id, 32), name: str(d?.name, 18), s: str(d?.s, 40), host: !!d?.host })); drawDevices(); }
+  if (m.t === 'flush') listener.stop(Number.isInteger(m.gen) ? m.gen : undefined);
+  if (m.t === 'ticks' && Number.isFinite(m.at)) ticks(m.at);
+  if (m.t === 'resync') { clock.reset(); pingBurst(); }
+  if (m.t === 'need') { if (mine.has(m.id)) files.get(m.id).then(b => b && l.sendFile(m.id, b)); }
+}
+const mine = new Set(); // songs this guest offered to the room
+const ping = () => upstream?.send({ t: 'ping', t0: now() });
+const pingBurst = () => { for (let i = 0; i < 12; i++) setTimeout(ping, i * 70); };
+
+async function fetchSongs() { // guests copy songs ahead of time, the next ones first
+  if (host || !upstream) return;
+  if (fetching && now() - fetching.at < 15) return;
+  fetching = { at: now() };
+  const k = Math.max(0, items.findIndex(i => i.id === S.item)), order = [...items.slice(k), ...items.slice(0, k)].filter(i => i.kind === 'song' && i.ok);
+  for (const i of order) if (!files.has(i.id) && !(await files.get(i.id))) { fetching = { id: i.id, at: now() }; upstream?.send({ t: 'need', id: i.id }); return; }
+  fetching = null;
+}
+
+// ---------------- both ----------------
+const handlers = {
+  message: (l, m) => host ? hostMessage(l, m) : guestMessage(l, m),
+  pcm: (l, d) => { if (!host && (S.kind === 'movie' || S.kind === 'tab')) listener.play(d); },
+  acceptFile: (l, m) => { const i = item(m?.id); return !!i && i.kind === 'song' && m.size === i.size && (host ? !i.ok && i.from === l : fetching?.id === m.id); },
+  progress: (l, id, f) => { progress[id] = f; if (fetching?.id === id) fetching.at = now(); },
+  async file(l, id, blob) {
+    const good = await hashOf(blob) === id; delete progress[id];
+    if (good) await files.put(id, blob, host);
+    if (host) { const i = item(id); if (i) { if (good) i.ok = true; else items = items.filter(x => x !== i); listChanged(); } }
+    else { fetching = null; fetchSongs(); if (S.item === id) { apply(); sendStatus(); } }
+  },
+  closed(l) {
+    room?.links.delete(l);
+    if (host) {
+      const p = peers.get(l); peers.delete(l); if (p?.id) toast(`${p.name} left`);
+      const n = items.length; items = items.filter(i => i.ok || i.from !== l); if (items.length !== n) listChanged();
+    } else if (!left && l === upstream) { upstream = null; fetching = null; reconnect(); }
+  }
+};
+
+function myStatus() {
+  if (!audio.running) return 'needs a tap';
+  if (S.kind === 'song') {
+    if (songs.bad.has(S.item)) return 'can’t play this file';
+    if (progress[S.item] !== undefined) return `getting song ${Math.round(progress[S.item] * 100)}%`;
+    if (S.playing && !songs.cache.has(S.item)) return 'loading';
+    if (S.playing && songs.src) return Math.abs(songs.drift) < 0.03 ? 'in sync' : 'catching up';
+  }
+  if (S.kind === 'yt' && S.playing) return yt?.isBlocked ? 'tap the video' : S.wait ? 'starting' : Math.abs(yt?.err || 0) < 0.3 ? 'in sync' : 'catching up';
+  if ((S.kind === 'movie' || S.kind === 'tab') && S.playing) return listener.live.size || tab ? 'in sync' : 'catching up';
+  return 'ready';
+}
+function sendStatus() { upstream?.send({ t: 'status', s: myStatus(), audio: audio.running, ready: songs.cache.has(S.item) ? S.item : null, bad: songs.bad.has(S.item) ? S.item : null }); }
+
+function apply() {
+  if (left) return;
+  const isSong = S.kind === 'song';
+  songs.set(isSong && S.playing && !S.wait ? { id: S.item, pos: S.pos, at: S.at } : null);
+  if (isSong) { songs.keepOnly([S.item, nextSong()]); if (!songs.cache.has(S.item)) songs.load(S.item).then(b => { if (b) sendStatus(); }); }
+  if (S.kind === 'yt') {
+    yt ??= new YT($('yt'), {
+      isHost: host,
+      title(t, d) { const i = item(S.item); if (host && i && (i.title !== t || Math.abs(i.dur - d) > 1)) { i.title = t.slice(0, 200); i.dur = d; listChanged(); commit({ title: i.title, dur: d }); } },
+      moved(pos) { if (S.kind === 'yt' && S.playing) commit({ wait: false, pos, at: clock.hostNow() }); },
+      userToggle: p => act('toggle', p), ended: () => step(1, true), error: toast,
+      blocked(b) { yt && (yt.isBlocked = b); $('ytHint').hidden = !b; }
+    });
+    yt.set({ id: S.item, playing: S.playing, hold: S.wait, pos: S.pos, at: S.at });
+  } else if (yt) { yt.destroy(); yt = null; $('ytHint').hidden = true; }
+  if (S.kind !== 'movie' && S.kind !== 'tab') listener.reset();
+  draw(); keepAwake(); fetchSongs();
+}
+function nextSong() { const l = items.filter(i => i.ok), k = l.findIndex(i => i.id === S.item), n = l[(k + 1) % l.length]; return n?.kind === 'song' ? n.id : null; }
+
+function ticks(at) {
+  lastTicks = at;
+  if (!audio.ready) return; const c = audio.ctx;
+  for (let k = 0; k < 24; k++) {
+    const T = audio.toAudio(clock.toLocal(at + k * 0.5)); if (T < c.currentTime + 0.01) continue;
+    const o = c.createOscillator(), g = c.createGain(); o.frequency.value = k % 4 ? 1400 : 2100; o.connect(g).connect(audio.out);
+    g.gain.setValueAtTime(0.5, T); g.gain.exponentialRampToValueAtTime(0.001, T + 0.04); o.start(T); o.stop(T + 0.05);
+    tickNodes.push(o); 
+  }
+}
+let tickNodes = [];
+const retick = () => { tickNodes.forEach(o => { try { o.stop(); } catch {} }); tickNodes = []; if (lastTicks) ticks(lastTicks); };
+let lastTicks = 0;
+
+let lock; async function keepAwake() {
+  try {
+    if (S.playing && !document.hidden) { if (!lock || lock.released) lock = await navigator.wakeLock?.request('screen'); }
+    else if (lock) { lock.release(); lock = null; }
+  } catch {}
+}
+
+setInterval(() => {
+  if (left) return;
+  if (host) hostTick(); 
+  songs.tick(); 
+  if (S.kind === 'song' && S.playing && S.dur - posNow() < 20) { const n = nextSong(); if (n && n !== S.item) songs.load(n); }
+  drawTime();
+}, 250);
+setInterval(() => { if (!left && !host && upstream) { ping(); sendStatus(); if (now() - upstream.alive > 9) upstream.close(); else fetchSongs(); } }, 1000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || left) return;
+  if (host) room.all({ t: 'resync' }); else { clock.reset(); pingBurst(); }
+  keepAwake(); setTimeout(apply, 900);
+});
+
+// ---------------- entering and leaving ----------------
+const myName = () => $('name').value.trim().slice(0, 18) || kindOfPhone;
+const busy = b => { $('start').disabled = b; $('joinForm').querySelector('button').disabled = b; };
+async function startRoom(code) {
+  busy(true); $('homeMsg').textContent = 'Opening the room…'; await audio.unlock();
+  host = true; clock.beHost(); S = blank(); peers.clear(); devices = [];
+  items = ((await meta.get('list')) || []).map(cleanItem).filter(Boolean);
+  room = new Room(handlers);
+  try { await room.host(code); } catch (e) { room.end(); room = null; $('homeMsg').textContent = explain(e); return busy(false); }
+  ls.set('room', JSON.stringify({ code, at: Date.now() })); enter();
+}
+async function joinRoom(code) {
+  busy(true); $('homeMsg').textContent = 'Looking for the room…'; await audio.unlock();
+  host = false; S = blank(); items = []; devices = []; mine.clear();
+  try { await connect(code); } catch (e) { room?.end(); room = null; $('homeMsg').textContent = explain(e); return busy(false); }
+  enter();
+}
+async function connect(code) {
+  clock.reset(); listener.gen = 0; listener.reset();
+  room = new Room(handlers); upstream = await room.join(code);
+  upstream.send({ t: 'hello', id: myId, name: myName() }); pingBurst(); setTimeout(sendStatus, 300);
+}
+async function reconnect() {
+  if (reconnecting) return; reconnecting = true; const code = room.code; banner('Connection lost. Reconnecting…');
+  for (let n = 0; n < 40 && !left; n++) {
+    room?.end(); try { await connect(code); if (left) room.end(); banner(''); reconnecting = false; return; } catch {}
+    await new Promise(r => setTimeout(r, 2000));
+  }
+  reconnecting = false; if (!left) leave('The room is gone. Ask for a new code.');
+}
+function enter() {
+  left = false; busy(false); $('homeMsg').textContent = ''; $('home').hidden = true; $('room').hidden = false; scrollTo(0, 0);
+  $('roomCode').textContent = $('codeBig').textContent = room.code;
+  const q = qrcode(0, 'M'); q.addData(link()); q.make(); $('qr').innerHTML = q.createSvgTag({ scalable: true, margin: 0 });
+  history.replaceState(null, '', location.pathname + location.search);
+  $('movieRow').hidden = !host; $('movieTip').hidden = host; $('tabRow').hidden = !host || !canShareTab(); $('openRow').hidden = !host; $('keep').hidden = host;
+  drawList(); drawDevices(); apply();
+}
+function leave(msg = '') {
+  if (left) return; left = true; if (host) { endLive(); room.all({ t: 'bye' }); ls.set('room', null); }
+  songs.set(null); listener.stop(); yt?.destroy(); yt = null; const r = room; room = upstream = null; fetching = null; progress = {};
+  setTimeout(() => r?.end(), 250); S = blank(); keepAwake(); banner('');
+  document.querySelectorAll('dialog[open]').forEach(d => d.close());
+  $('room').hidden = true; $('home').hidden = false; $('homeMsg').textContent = msg; homeResume();
+}
+const link = () => location.origin + location.pathname + '#join=' + room.code;
+const banner = m => { $('banner').textContent = m; $('banner').hidden = !m; };
+
+// ---------------- adding things ----------------
+async function addSongs(list) {
+  const out = []; let n = 0;
+  for (const f of list) {
+    $('addMsg').textContent = `Reading ${++n} of ${list.length}…`;
+    if (f.size > MAX_SONG_MB * 1048576) { toast(`“${f.name}” is too big for the playlist. ${host ? 'Open it under Movie or video instead.' : ''}`); continue; }
+    const dur = await durationOf(f);
+    if (dur < 0) { toast(`This device can’t play “${f.name}”.`); continue; }
+    if (dur > MAX_SONG_MINUTES * 60) { toast(`“${f.name}” is longer than ${MAX_SONG_MINUTES} minutes. ${host ? 'Open it under Movie or video instead.' : ''}`); continue; }
+    const id = await hashOf(f); if (item(id)) continue;
+    const blob = new Blob([f], { type: f.type || 'audio/mpeg' }); await files.put(id, blob, host);
+    out.push({ ...(await readTags(f)), id, kind: 'song', dur, size: f.size, ok: true });
+  }
+  addItems(out); $('addMsg').textContent = ''; if (out.length) { $('addDlg').close(); toast(out.length === 1 ? 'Song added' : `${out.length} songs added`); }
+}
+function addItems(list) {
+  list = list.filter(i => !item(i.id)); if (!list.length) return;
+  if (host) { items.push(...list.slice(0, MAX_ITEMS - items.length)); listChanged(); }
+  else if (!S.open) toast('Only the person who started the room can add to it.');
+  else { list.forEach(i => mine.add(i.id)); upstream?.send({ t: 'add', items: list }); }
+}
+const emit = b => { for (const l of room.links) l.pcm(b); };
+async function openMovie(f) {
+  $('addDlg').close(); endLive(); toast('Opening the video…');
+  commit({ ...blank(), repeat: S.repeat, open: S.open });
+  const m = new Movie(f, $('video'), { emit: b => { emit(b); listener.play(b); }, flush, ended: () => { flush(m.pause()); commit({ playing: false, pos: 0 }); $('video').currentTime = 0; } });
+  try { await m.open(); } catch { m.close(); return toast('This device can’t play that video. MP4 with H.264 works everywhere.'); }
+  movie = m; commit({ kind: 'movie', item: null, title: f.name.replace(/\.[^.]+$/, ''), dur: m.dur, playing: false, pos: 0 });
+}
+async function openTab() {
+  $('addDlg').close(); endLive(); const t = new Tab({ emit, ended: () => { endLive(); commit({ ...blank(), repeat: S.repeat, open: S.open }); } });
+  try { await t.open(); } catch (e) { t.close(); return toast(e.message === 'noaudio' ? 'No sound was shared. Choose a tab and turn on “Also share tab audio”.' : 'Tab sharing was cancelled.'); }
+  tab = t; commit({ ...blank(), kind: 'tab', title: 'Sound from a browser tab', playing: true, repeat: S.repeat, open: S.open });
+}
+
+// ---------------- drawing ----------------
+function draw() {
+  $('room').classList.toggle('playing', S.playing && !S.wait);
+  $('title').textContent = S.title || 'Nothing playing yet'; $('artist').textContent = S.artist;
+  const showVideo = !!movie, showYt = S.kind === 'yt';
+  $('screen').hidden = !showVideo && !showYt; $('video').hidden = !showVideo; $('yt').hidden = !showYt; $('full').hidden = !showVideo;
+  if (S.kind === 'movie' && !host) $('artist').textContent = `Picture on ${devices.find(d => d.host)?.name || 'the other device'}`;
+  $('play').querySelector('use').setAttribute('href', S.playing ? '#i-pause' : '#i-play'); $('play').setAttribute('aria-label', S.playing ? 'Pause' : 'Play');
+  const mv = S.kind === 'movie'; $('prev').setAttribute('aria-label', mv ? 'Back 10 seconds' : 'Previous'); $('next').setAttribute('aria-label', mv ? 'Forward 10 seconds' : 'Next');
+  for (const b of ['play', 'prev', 'next', 'seek']) $(b).disabled = S.kind === 'tab' || (!S.kind && !items.length);
+  $('repeat').setAttribute('aria-pressed', S.repeat); $('open').checked = S.open;
+  document.title = S.playing ? S.title : 'Twinjack';
+  for (const li of $('list').children) li.classList.toggle('on', li.dataset.id === S.item);
+  drawTime();
+}
+function drawTime() {
+  $('wake').hidden = audio.running; if (seeking) return;
+  const p = posNow(); $('seek').max = S.dur || 1; $('seek').value = p; $('t0').textContent = mmss(p); $('t1').textContent = mmss(S.dur);
+  $('seek').setAttribute('aria-valuetext', `${mmss(p)} of ${mmss(S.dur)}`);
+}
+function drawList() {
+  $('empty').hidden = items.length > 0;
+  $('list').replaceChildren(...items.map((i, k) => {
+    const sub = !i.ok ? 'Arriving…' : [i.kind === 'yt' ? 'YouTube' : i.artist, i.dur ? mmss(i.dur) : ''].filter(Boolean).join(', ');
+    const main = el('button', { className: 'it', onclick: () => act('item', i.id) }, el('b', { textContent: i.title }), el('small', { textContent: sub }));
+    const up = el('button', { className: 'icon', ariaLabel: `Move ${i.title} up`, disabled: !k, onclick: () => act('up', i.id) }, icon('up'));
+    const x = el('button', { className: 'icon', ariaLabel: `Remove ${i.title}`, onclick: () => act('remove', i.id) }, icon('x'));
+    const li = el('li', { className: i.id === S.item ? 'on' : '' }, main, up, x); li.dataset.id = i.id; return li;
+  }));
+}
+function drawDevices() {
+  const ds = devices.length ? devices : [{ id: myId, name: myName(), s: myStatus() }], alone = ds.length === 1, n = ds.length + (alone ? 1 : 0), W = 360, H = 104;
+  let p = `<path d="M180 0V30" stroke="var(--paper)"/>`, flow = '';
+  for (let k = 0; k < n; k++) {
+    const x = W * (k + 0.5) / n, x0 = 180 + (k - (n - 1) / 2) * Math.min(6, 18 / n), d = `M${x0} 52C${x0} 88 ${x} 58 ${x} ${H - 10}`, loose = alone && k === 1;
+    p += `<path d="${d}" stroke="${loose ? 'var(--seam)' : `var(--c${k % 8})`}" ${loose ? 'stroke-dasharray="1 12"' : ''}/>` + (loose ? '' : `<circle cx="${x}" cy="${H - 9}" r="9" fill="var(--c${k % 8})"/>`);
+    if (!loose) flow += `<path class="flow" d="${d}"/>`;
+  }
+  $('cord').setAttribute('viewBox', `0 0 ${W} ${H}`); $('cord').setAttribute('preserveAspectRatio', 'none');
+  $('cord').innerHTML = p + `<rect x="168" y="24" width="24" height="30" rx="6" fill="var(--paper)"/>` + flow;
+  const lis = ds.map(d => el('li', {}, el('b', { textContent: d.id === myId ? `${d.name} (you)` : d.name }), el('small', { textContent: d.s })));
+  if (alone && host) lis.push(el('li', {}, el('button', { textContent: 'Invite', onclick: openInvite })));
+  $('devices').replaceChildren(...lis); if (S.kind === 'movie') draw();
+}
+
+// ---------------- buttons ----------------
+const openInvite = () => $('inviteDlg').showModal();
+$('start').onclick = () => startRoom(newCode());
+$('joinForm').onsubmit = e => { e.preventDefault(); const c = cleanCode($('code').value); if (c.length !== CODE_LEN) return $('homeMsg').textContent = `The code has ${CODE_LEN} letters and numbers.`; joinRoom(c); };
+$('leave').onclick = () => leave();
+$('inviteTop').onclick = openInvite;
+$('settingsBtn').onclick = () => $('setDlg').showModal();
+$('wake').onclick = async () => { await audio.unlock(); drawTime(); setTimeout(apply, 300); };
+$('play').onclick = async () => { if (!audio.running) await audio.unlock(); act('toggle'); };
+$('next').onclick = () => act('next'); $('prev').onclick = () => act('prev'); $('shuffle').onclick = () => act('shuffle'); $('repeat').onclick = () => act('repeat');
+$('seek').oninput = () => { seeking = true; $('t0').textContent = mmss($('seek').value); };
+$('seek').onchange = () => { act('seek', +$('seek').value); setTimeout(() => seeking = false, 400); };
+$('add').onclick = () => { $('addMsg').textContent = ''; $('addDlg').showModal(); };
+$('songFiles').onchange = e => { const l = [...e.target.files]; e.target.value = ''; if (l.length) addSongs(l); };
+$('movieFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) openMovie(f); };
+$('tabRow').onclick = openTab;
+$('ytForm').onsubmit = e => { e.preventDefault(); const id = ytId($('ytUrl').value); if (!id) return $('addMsg').textContent = 'That isn’t a YouTube video link. In YouTube, press Share, then Copy link.'; addItems([{ id, kind: 'yt', title: 'YouTube video', artist: '', dur: 0, ok: true }]); $('ytUrl').value = ''; $('addDlg').close(); toast('Video added'); };
+$('share').onclick = async () => { try { if (navigator.share) await navigator.share({ title: 'Listen with me on Twinjack', url: link() }); else { await navigator.clipboard.writeText(link()); toast('Link copied'); } } catch {} };
+$('full').onclick = () => { const v = $('video'); if ($('screen').requestFullscreen) document.fullscreenElement ? document.exitFullscreen() : $('screen').requestFullscreen(); else v.webkitEnterFullscreen?.(); };
+$('video').addEventListener('webkitendfullscreen', () => { if (movie?.playing) setTimeout(() => $('video').play().catch(() => {}), 300); });
+$('ticks').onclick = async () => { if (!audio.running) await audio.unlock(); act('ticks'); };
+$('open').onchange = e => commit({ open: e.target.checked });
+$('keep').onclick = async () => {
+  const l = ((await meta.get('list')) || []).map(cleanItem).filter(Boolean); let n = 0;
+  for (const i of items) { if (l.some(x => x.id === i.id)) continue; if (i.kind === 'song') { const b = await files.get(i.id); if (!b) continue; await files.put(i.id, b, true); } l.push({ ...i, ok: true }); n++; }
+  await meta.set('list', l); toast(n ? `Saved ${n} to this device` : 'Already saved');
+};
+document.querySelectorAll('.close').forEach(b => b.onclick = () => b.closest('dialog').close());
+document.querySelectorAll('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d) d.close(); }));
+
+const setTrim = ms => { audio.trim = ms / 1000; $('trimOut').textContent = ms ? `${ms > 0 ? '+' : ''}${ms} ms` : 'none'; };
+$('trim').value = ls.get('trim') || 0; setTrim(+$('trim').value);
+$('trim').oninput = () => { const v = +$('trim').value; setTrim(v); ls.set('trim', v); retick(); };
+audio.volume = +(ls.get('vol') ?? 1); $('vol').value = audio.volume; $('vol').oninput = () => { audio.setVolume(+$('vol').value); ls.set('vol', $('vol').value); };
+$('name').value = ls.get('name') || ''; $('name').onchange = () => ls.set('name', $('name').value.trim());
+
+function homeResume() {
+  let r; try { r = JSON.parse(ls.get('room')); } catch {}
+  const fresh = r && Date.now() - r.at < 3 * 3600e3 && cleanCode(r.code) === r.code;
+  $('start').textContent = fresh ? `Reopen room ${r.code}` : 'Start a room'; $('start').onclick = () => startRoom(fresh ? r.code : newCode());
+}
+function readLink() { const j = location.hash.match(/^#join=(\w+)/); if (j) { $('code').value = cleanCode(j[1]); $('homeMsg').textContent = `You’re invited to room ${$('code').value}. Press Join room.`; } }
+homeResume(); readLink(); addEventListener('hashchange', readLink);
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+if (!standalone && kindOfPhone !== 'Computer') { $('installTip').hidden = false; $('installTip').textContent = isIOS ? 'To keep it as an app: press Share in Safari, then Add to Home Screen.' : 'To keep it as an app: open the browser menu, then Add to Home screen.'; }
+navigator.storage?.persist?.();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+window.__tj = { get S() { return S; }, get items() { return items; }, clock, audio, songs, listener, get movie() { return movie; }, get yt() { return yt; }, get devices() { return devices; } };
