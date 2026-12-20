@@ -21,7 +21,8 @@ HTTPS is required, and GitHub Pages provides it. After you change a file, raise 
 - **YouTube:** paste a video or a playlist link. Each device runs YouTube's own player, and the others follow the host's position. Videos whose owners block embedding are skipped.
 - **Browser tab:** any computer in the room (Chrome or Edge) can share a tab's sound.
 - **Subtitles:** on the device showing a movie, press CC and pick an `.srt` or `.vtt` file.
-- **Keyboard (computers):** Space play/pause, ← → seek 10 s, ↑ ↓ volume, N next, P previous.
+- **Keyboard (computers):** Space play/pause, ← → seek 10 s, ↑ ↓ volume, N next, P previous, R resync.
+- **Resync everyone:** if anyone sounds off, press it under the devices on any phone. Every device re-measures its clock and sound delay and starts again from the shared position.
 - **Each device** shows whether it is in sync, its round-trip delay to the host, and "via relay" when it isn't connected directly.
 
 ## When something doesn't work

@@ -1,5 +1,5 @@
 // Raise the version whenever you change a file, so phones pick up the update.
-const V = 'twinjack-5';
+const V = 'twinjack-6';
 const FILES = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'fonts/gabarito.woff2', 'vendor/peerjs.min.js', 'vendor/qrcode.js',
   'js/app.js', 'js/check.js', 'js/audio.js', 'js/capture-worklet.js', 'js/clock.js', 'js/config.js', 'js/live.js', 'js/net.js', 'js/songs.js', 'js/store.js', 'js/tags.js', 'js/youtube.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png'];

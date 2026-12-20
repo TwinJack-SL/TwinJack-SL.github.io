@@ -135,7 +135,26 @@ function report() {
 }
 setInterval(() => { if (movie?.playing && !left) { const d = Math.abs(movie.heardPos - posNow()); if (d > 0.25) report(); } }, 2000);
 
+// ---------------- resync ----------------
+// Every device measures its clock and sound delay afresh, then starts playback again
+// from the shared position. Anyone in the room may ask for it.
+let lastResync = -9;
+function resyncAll(who) {
+  if (now() - lastResync < 3) return; lastResync = now();
+  room?.all({ t: 'resync', full: true }); resyncHere();
+  if (S.kind === 'song' && S.playing && !S.wait) commit({ pos: posNow(), at: clock.hostNow() + 1.5 }); // a short pause, then everyone restarts together
+  if (S.kind === 'yt' && S.playing) commit({ pos: posNow(), at: clock.hostNow(), wait: true });
+  toast(who ? `${who} resynced everyone` : 'Resyncing everyone…');
+}
+function resyncHere() {
+  if (!host) { clock.reset(); pingBurst(); }
+  audio.remeasure(); songs.stop(); songs.errs = []; listener.stop(); listener.extra = 0;
+  if (yt) { yt.lead = 0.25; yt.offs = 0; yt.marks = []; yt.jumped = false; }
+  if (!host) toast('Resyncing…');
+  setTimeout(() => { if (!left) { apply(); sendStatus(); } }, 1200);
+}
 const act = (a, v) => {
+  if (a === 'resync') { if (host) resyncAll(); else if (upstream) upstream.send({ t: 'resyncReq' }); else toast('Not connected right now.'); return; }
   if (movie && !host && ['toggle', 'seek', 'next', 'prev'].includes(a)) return movieAct(a, v); // my own movie: act at once, inside the tap
   if (host) return actions[a]?.(v);
   if (!S.open) return toast('Only the person who started the room can control playback.');
@@ -170,6 +189,7 @@ function hostMessage(l, m) {
   if (!p) return;
   if (m.t === 'status') { p.ready = m.ready; p.bad = m.bad; p.audio = !!m.audio; const r = Math.round(num(m.rtt)); p.status = str(m.s, 40) + (r > 0 && r < 5000 ? ` · ${r} ms` : ''); }
   if (m.t === 'need') { const i = item(m.id); if (i?.kind === 'song' && i.ok) files.get(i.id).then(b => b && l.sendFile(i.id, b)); }
+  if (m.t === 'resyncReq') resyncAll(p.name);
   if (m.t === 'cmd' && S.open && Object.prototype.hasOwnProperty.call(actions, m.a)) actions[m.a](m.v);
   if (m.t === 'movie' && S.open) {
     endLive(); listener.gen = 0;
@@ -210,7 +230,7 @@ function guestMessage(l, m) {
   if (m.t === 'mcmd' && movie && ['toggle', 'seek', 'next', 'prev'].includes(m.a)) movieAct(m.a, m.v);
   if (m.t === 'mclose') { if (movie) { movie.close(); movie = null; } if (tab) { tab.close(); tab = null; } draw(); }
   if (m.t === 'ticks' && Number.isFinite(m.at)) ticks(m.at);
-  if (m.t === 'resync') { clock.reset(); pingBurst(); }
+  if (m.t === 'resync') { if (m.full) resyncHere(); else { clock.reset(); pingBurst(); } }
   if (m.t === 'need') { if (mine.has(m.id)) files.get(m.id).then(b => b && l.sendFile(m.id, b)); }
 }
 const mine = new Set(); // songs this guest offered to the room
@@ -527,6 +547,7 @@ const openInvite = () => $('inviteDlg').showModal();
 $('start').onclick = () => startRoom(newCode());
 $('joinForm').onsubmit = e => { e.preventDefault(); const c = cleanCode($('code').value); if (c.length !== CODE_LEN) return $('homeMsg').textContent = `The code has ${CODE_LEN} letters and numbers.`; joinRoom(c); };
 $('leave').onclick = () => leave();
+$('resync').onclick = () => { if (!audio.running) audio.unlock(); act('resync'); };
 $('lanRetry').onclick = async () => {
   const code = $('lanRetry').dataset.code; $('lanRetry').hidden = true;
   if (!(await lanOn())) return $('homeMsg').textContent = 'Microphone permission was not given, so the Wi-Fi address can’t be used. You can allow it in the browser’s site settings and try again.';
@@ -590,6 +611,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'arrowup') { e.preventDefault(); vol(0.1); }
   else if (k === 'arrowdown') { e.preventDefault(); vol(-0.1); }
   else if (k === 'n') act('next');
+  else if (k === 'r') act('resync');
   else if (k === 'p') act('prev');
 });
 // Subtitles for a movie, shown on the device with the picture.
