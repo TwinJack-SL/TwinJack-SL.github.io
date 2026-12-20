@@ -178,7 +178,7 @@ function hostMessage(l, m) {
   if (m.t === 'mstate' && S.kind === 'movie' && S.owner === p.id) commit({ playing: !!m.playing, pos: Math.max(0, num(m.pos)), at: num(m.at), dur: Math.max(0, num(m.dur)) || S.dur });
   if (m.t === 'flush' && S.kind === 'movie' && S.owner === p.id) { const gen = Number.isInteger(m.gen) ? m.gen : undefined; listener.stop(gen); room.all({ t: 'flush', gen }); }
   if (m.t === 'add' && S.open && Array.isArray(m.items)) {
-    for (const raw of m.items.slice(0, 100)) {
+    for (const raw of m.items.slice(0, MAX_ITEMS)) {
       const i = cleanItem(raw); if (!i || item(i.id) || items.length >= MAX_ITEMS) continue;
       i.ok = i.kind === 'yt'; i.from = l; items.push(i);
       if (i.kind === 'song') l.send({ t: 'need', id: i.id });
